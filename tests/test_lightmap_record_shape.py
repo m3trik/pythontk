@@ -19,6 +19,7 @@ import os
 import struct
 import unittest
 
+from conftest import point_gltf
 from pythontk import LightmapRecord, MeshConvert, SceneRecords, TempArtifacts
 from pythontk.file_utils.mesh_convert.fbx_media import FbxMedia
 
@@ -158,8 +159,9 @@ HANGING = {
 
 
 def _write_glb(path, gltf, blob=b""):
-    """*gltf*, and *blob* as its BIN chunk, written as a GLB at *path*."""
-    text = json.dumps(gltf).encode("utf-8")
+    """*gltf*, and *blob* as its BIN chunk, written as a GLB at *path*, its records
+    pointing at its nodes as an export's do (:func:`point_gltf`)."""
+    text = json.dumps(point_gltf(copy.deepcopy(gltf))).encode("utf-8")
     text += b" " * (-len(text) % 4)
     tail = b""
     if blob:
@@ -486,7 +488,8 @@ class TestTheGlbCarriesTheRecordShape(unittest.TestCase):
             with self.subTest(box=box):
                 glb, record = _lit_room(_scratch(self), box=box)
                 carried = _glb_block(glb)
-                self.assertEqual(carried, record, "as the FBX's carrier holds it")
+                bare = SceneRecords.LIGHTMAPS.without_ids(carried)
+                self.assertEqual(bare, record, "as the FBX's carrier holds it")
                 self.assertEqual(carried["probe"]["box"] is None, not box)
                 self.assertEqual(_verdict(LightmapRecord, carried), ([], []))
 
@@ -502,6 +505,7 @@ class TestTheGlbCarriesTheRecordShape(unittest.TestCase):
             edit.gltf["nodes"] = [n for n in edit.gltf["nodes"] if n["name"] != "data_export"]
             edit.gltf["scenes"][0]["nodes"] = list(range(len(edit.gltf["nodes"])))
             edit.gltf["extras"] = {"lightmaps": record}
+            point_gltf(edit.gltf)
             edit.dirty = True
         for name in ("room_Lightmap.exr", "room_Probe.exr"):
             with open(os.path.join(self.tmp, name), "wb") as fh:
@@ -521,6 +525,9 @@ class TestTheGlbCarriesTheRecordShape(unittest.TestCase):
         carried = _glb_block(glb)
         self.assertTrue(carried["probe"].get("highlights"), "the pass drew no copy")
         self.assertEqual(carried["probe"]["environment"], "room_Probe_Environment.exr")
+        # Each states where its node is, for the build's last pass, which takes it off.
+        self.assertIn("name_path", carried["probe"]["highlights"][0]["objects"][0])
+        carried = SceneRecords.LIGHTMAPS.without_ids(carried)
         self.assertEqual(_verdict(LightmapRecord, carried), ([], []))
 
 if __name__ == "__main__":

@@ -15,34 +15,19 @@ import unittest
 import numpy as np
 
 import pythontk as ptk
-from conftest import gltf_validator
+from conftest import by_name, gltf_validator
 from pythontk.file_utils.usd.layers import UsdLayers
 
 _HAVE = UsdLayers.available()
 _HERE = os.path.dirname(os.path.abspath(__file__))
 
 #: A valid 1 x 1 PNG.
-PNG_BYTES = bytes.fromhex(
-    "89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c489"
-    "0000000d4944415478da63fccfc0f01f0005050202b8bcf3ed0000000049454e44ae426082"
-)
+PNG_BYTES = ptk.ImgUtils.encode_png(bytes((255, 0, 0, 255)), 1, 1)
 
 #: Z up onto glTF's Y up (y' = z, z' = -y), centimeters to meters.
 _TO_GLTF = np.diag([0.01, 0.01, 0.01, 1.0]) @ np.array(
     [[1, 0, 0, 0], [0, 0, 1, 0], [0, -1, 0, 0], [0, 0, 0, 1]], float
 )
-
-
-def _png(rgba):
-    """A valid 1 x 1 PNG of *rgba* (four bytes)."""
-    import zlib
-
-    def chunk(kind, data):
-        body = kind + data
-        return struct.pack(">I", len(data)) + body + struct.pack(">I", zlib.crc32(body) & 0xFFFFFFFF)
-
-    header = struct.pack(">IIBBBBB", 1, 1, 8, 6, 0, 0, 0)
-    return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header) + chunk(b"IDAT", zlib.compress(b"\x00" + bytes(rgba))) + chunk(b"IEND", b"")
 
 
 def _out_dir(name):
@@ -735,7 +720,7 @@ class TestStage(unittest.TestCase):
 
         folder = os.path.join(self.out, f"{name}_pkg")
         os.makedirs(os.path.join(folder, "textures"))
-        teal = _png((0, 128, 128, 255))
+        teal = ptk.ImgUtils.encode_png(bytes((0, 128, 128, 255)), 1, 1)
         with open(os.path.join(folder, "textures", "teal.png"), "wb") as fh:
             fh.write(teal)
         path = os.path.join(folder, f"{name}.usda")
@@ -1208,10 +1193,11 @@ class TestMotion(_StageCase):
 
     def test_a_part_shown_only_at_some_times_is_gated_there(self):
         """Its ``visibility`` samples become the ``render_effects`` record a
-        delivery states, where the stage carries none."""
+        delivery states, where the stage carries none, and point at its node by the
+        id it is given, never at another of its name."""
         stage, path = self._stage()
+        self._mesh(stage, "/root/other/part")
         part = self._mesh(stage, "/root/part")
-        self._mesh(stage, "/root/other")
         shown = part.CreateVisibilityAttr()
         for code, word in ((0, "invisible"), (12, "inherited"), (36, "invisible")):
             shown.Set(word, code)
@@ -1221,8 +1207,13 @@ class TestMotion(_StageCase):
         (curve,) = record["curves"]
         self.assertEqual((curve["clip"], curve["target"], curve["channel"]), ("", "part", "visibility"))
         self.assertEqual(curve["keys"][:3], [[0.0, 0, "step"], [0.5, 1, "step"], [1.5, 0, "step"]])
+        self.assertNotIn("target_path", curve)
+        (node,) = [i for i, n in enumerate(gltf["nodes"]) if (n.get("extras") or {}).get("data_export_id") == curve["target_id"]]
+        (root,) = [n for n in gltf["nodes"] if n.get("name") == "root"]
+        self.assertIn(node, root["children"])
         (clip,) = gltf["animations"]
-        self.assertTrue(clip["channels"])
+        gated = json.dumps([channel["target"] for channel in clip["channels"]])
+        self.assertTrue(f'"node": {node}' in gated or f"/nodes/{node}/" in gated, gated)
         self._valid()
 
     def test_a_camera_is_one(self):
@@ -1555,7 +1546,7 @@ class TestDelivery(_StageCase):
         (carrier,) = [n for n in roots if n.get("name") == "data_export"]
         # (``rendering`` is what every delivered GLB states of its light.)
         stated = ["animation", "audio", "render_effects", "rendering"]
-        self.assertEqual(sorted(carrier["extras"]), stated)
+        self.assertEqual(sorted(by_name(carrier["extras"])), stated)
         edit = ptk.MeshConvert.GlbEdit.read(glb)
         audio = ptk.SceneRecords.glb_block(edit.gltf, ptk.SceneRecords.AUDIO)
         self.assertEqual(audio["cues"], self.audio["cues"])
@@ -1563,7 +1554,7 @@ class TestDelivery(_StageCase):
         (view,) = [v for v in raw["bufferViews"] if v.get("name") == "beep.wav"]
         self.assertEqual(blob[view["byteOffset"] : view["byteOffset"] + view["byteLength"]], b"RIFF....WAVE")
         effects = ptk.SceneRecords.glb_block(edit.gltf, ptk.SceneRecords.VISIBILITY)
-        self.assertEqual(effects["curves"], self.effects["curves"])
+        self.assertEqual(by_name({"render_effects": effects})["render_effects"]["curves"], self.effects["curves"])
         note = raw["asset"]["extras"]["handoff"]
         self.assertEqual(note["left_out"], ["lights: key"])
         self.assertEqual(sorted(note["records"]), stated)
@@ -1813,7 +1804,7 @@ class TestMetallicRoughness(unittest.TestCase):
     def _map(self, name, rgba):
         path = os.path.join(self.out, name)
         with open(path, "wb") as fh:
-            fh.write(_png(rgba))
+            fh.write(ptk.ImgUtils.encode_png(bytes(rgba), 1, 1))
         return path
 
     def _look(self, name, package=False, **wiring):
@@ -1843,7 +1834,11 @@ class TestMetallicRoughness(unittest.TestCase):
         reader.CreateInput("varname", Sdf.ValueTypeNames.String).Set("st")
         st = reader.CreateOutput("result", Sdf.ValueTypeNames.Float2)
         for input_name, wired in wiring.items():
-            kind = Sdf.ValueTypeNames.Color3f if input_name == "diffuseColor" else Sdf.ValueTypeNames.Float
+            kind = {
+                "diffuseColor": Sdf.ValueTypeNames.Color3f,
+                "emissiveColor": Sdf.ValueTypeNames.Color3f,
+                "normal": Sdf.ValueTypeNames.Normal3f,
+            }.get(input_name, Sdf.ValueTypeNames.Float)
             if isinstance(wired, tuple) and isinstance(wired[0], str):
                 file, output, *read = wired
                 texture = UsdShade.Shader.Define(stage, f"/root/Looks/Look/{input_name}_map")
@@ -1934,6 +1929,28 @@ class TestMetallicRoughness(unittest.TestCase):
                 self.assertEqual(self._color(glb), (expected, "BLEND"))
                 factor = _read_glb(glb)[0]["materials"][0]["pbrMetallicRoughness"].get("baseColorFactor", [1.0])
                 self.assertLessEqual(max(factor), 1.0)
+
+    def test_a_map_that_is_not_there_is_a_picture_that_changes_nothing(self):
+        """Its stand-in was bytes no reader opened (2026-12-23), so the whole
+        GLB failed to load in a viewer that decodes every image."""
+        import io
+
+        from PIL import Image
+
+        gone = os.path.join(self.out, "gone.png")
+        for name, neutral in (
+            ("diffuseColor", (255, 255, 255, 255)),
+            ("normal", (128, 128, 255, 255)),
+            ("emissiveColor", (0, 0, 0, 255)),
+        ):
+            with self.subTest(name), self.assertLogs(level="WARNING"):
+                gltf, blob = _read_glb(self._look(f"gone_{name}", **{name: (gone, "rgb")}))
+                (image,) = gltf["images"]
+                view = gltf["bufferViews"][image["bufferView"]]
+                start = view.get("byteOffset", 0)
+                self.assertEqual(image["mimeType"], "image/png")
+                with Image.open(io.BytesIO(blob[start : start + view["byteLength"]])) as im:
+                    self.assertEqual(im.convert("RGBA").getpixel((0, 0)), neutral)
 
     def test_separate_roughness_and_metallic_maps_are_packed_into_one(self):
         rough = self._map("rough.png", (64, 0, 255, 255))  # read through r

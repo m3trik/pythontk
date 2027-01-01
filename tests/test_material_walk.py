@@ -58,6 +58,45 @@ class TestPaths(unittest.TestCase):
         )
         self.assertEqual(reading["maps"], [{"channel": "roughness", "file": "g.png"}])
 
+    def test_a_name_a_person_gave_on_the_way_rides_the_map(self):
+        """A node's own name, where its host states one (a name a person gave), is the
+        map's, under what the node is: a returned material's ``file`` and
+        ``place2dTexture`` came back under the writer's names. The nearest of a kind
+        to the channel that states one names that kind. Added: 2026-12-20"""
+        reading = self._read(
+            [
+                ("tex", "image", {"file": "g.png", "name": "wood_tex", "placement": "wood_place"}),
+                ("a", "invert", {"name": "flip"}),
+                ("b", "invert", {}),
+            ],
+            [("tex", "rgb", "a", "in"), ("a", "out", "b", "in"), ("b", "out", "surface", "roughness")],
+        )
+        named = {"image": "wood_tex", "placement": "wood_place", "invert": "flip"}
+        self.assertEqual(reading["maps"], [{"channel": "roughness", "file": "g.png", "names": named}])
+
+    def test_a_capture_hands_on_each_name_it_states(self):
+        """A host states a name on a node of its capture, and a placement's on its image."""
+        table = {
+            "Shader": {"kind": "shader", "inputs": {"Color": "baseColor"}},
+            "Image": {"kind": "image", "outputs": {"Color": "rgb"}},
+            "Dot": {"kind": "pass", "inputs": {"In": "in"}, "outputs": {"Out": "out"}},
+        }
+        document = {
+            "nodes": [
+                {"id": "bsdf", "type": "Shader"},
+                {"id": "n1", "type": "Image", "name": "wood_tex", "image": {"file": "c.png", "placement": "wood_place"}},
+                {"id": "n2", "type": "Dot", "name": "a reroute is no kind a map names"},
+            ],
+            "links": [
+                {"source": "n1", "output": "Color", "target": "n2", "input": "In"},
+                {"source": "n2", "output": "Out", "target": "bsdf", "input": "Color"},
+            ],
+        }
+        reading = MaterialWalk.read(MaterialWalk.graph(document, table), name="m")
+        named = {"image": "wood_tex", "placement": "wood_place"}
+        self.assertEqual(reading["maps"], [{"channel": "baseColor", "file": "c.png", "names": named}])
+        self.assertEqual(ptk.MaterialReading.check(reading), [])
+
     def test_an_inverted_component_keeps_both(self):
         reading = self._read(
             [("tex", "image", {"file": "p.png"}), ("split", "separate", {}), ("inv", "invert", {})],
@@ -151,6 +190,205 @@ class TestPaths(unittest.TestCase):
         case = MaterialCorpus.case("whole_image")
         reading = MaterialWalk.read(_graph(case), name="Painted", family="stingray_pbs", props={"roughness": 0.3})
         self.assertEqual((reading["name"], reading["family"], reading["props"]), ("Painted", "stingray_pbs", {"roughness": 0.3}))
+
+
+class TestAGain(unittest.TestCase):
+    """An image times one number is that image's map, the number its gain: the
+    ``scale`` of its read. The number is what the multiply's other input holds, or
+    what a ``value`` gives it: a number of the scene's, no pixel's."""
+
+    TEX = {"id": "tex", "kind": "image", "file": "s.png"}
+    OUT = ("gain", "out", "surface", "opacity")
+
+    def _graph(self, *nodes, links=()):
+        return {"nodes": [self.TEX, *nodes, {"id": "surface", "kind": "shader"}], "links": [*links, self.OUT]}
+
+    def _maps(self, *nodes, links=()):
+        return MaterialWalk.read(self._graph(*nodes, links=links), name="m")["maps"]
+
+    def test_the_number_the_other_input_holds_is_the_gain(self):
+        maps = self._maps({"id": "gain", "kind": "multiply", "values": {"b": 0.5}}, links=[("tex", "a", "gain", "a")])
+        self.assertEqual(maps, [{"channel": "opacity", "file": "s.png", "output": "a", "scale": 0.5}])
+
+    def test_a_color_of_one_number_is_that_gain_and_a_tint_is_none(self):
+        gray = self._maps({"id": "gain", "kind": "multiply", "values": {"a": [0.25, 0.25, 0.25]}}, links=[("tex", "a", "gain", "b")])
+        self.assertEqual(gray[0]["scale"], 0.25)
+        tint = self._maps({"id": "gain", "kind": "multiply", "values": {"a": [0.8, 0.2, 0.2]}}, links=[("tex", "a", "gain", "b")])
+        self.assertEqual(tint, [{"channel": "opacity", "file": "s.png", "output": "a"}])
+
+    def test_a_color_no_tint_can_state_is_said_and_the_map_kept(self):
+        """A color past another node, or past another color: the map stays, and what is lost is named."""
+        red, green = {"b": [1.0, 0.0, 0.0]}, {"b": [0.0, 1.0, 0.0]}
+        for name, first in (("a pass", {"id": "first", "kind": "pass"}), ("a color", {"id": "first", "kind": "multiply", "values": green})):
+            with self.subTest(name):
+                graph = {
+                    "nodes": [self.TEX, first, {"id": "then", "kind": "multiply", "values": red}, {"id": "surface", "kind": "shader"}],
+                    "links": [
+                        ("tex", "rgb", "first", "in" if first["kind"] == "pass" else "a"),
+                        ("first", "out", "then", "a"),
+                        ("then", "out", "surface", "baseColor"),
+                    ],
+                }
+                reading = MaterialWalk.read(graph, name="m")
+                self.assertEqual([m["file"] for m in reading["maps"]], ["s.png"])
+                self.assertEqual(len(reading.get("unread") or ()), 1, reading)
+                self.assertTrue(reading["unread"][0].startswith("baseColor: a color multiplies"), reading)
+
+    def test_how_much_of_the_product_is_taken_is_in_the_gain(self):
+        maps = self._maps({"id": "gain", "kind": "multiply", "values": {"b": 0.5, "factor": 0.5}}, links=[("tex", "a", "gain", "a")])
+        self.assertEqual(maps[0]["scale"], 0.75)
+
+    def test_a_value_that_feeds_the_other_input_is_the_gain_and_is_found_there(self):
+        graph = self._graph(
+            {"id": "gain", "kind": "multiply"},
+            {"id": "fade", "kind": "value", "value": 0.25},
+            links=[("tex", "a", "gain", "a"), ("fade", "out", "gain", "b")],
+        )
+        self.assertEqual(MaterialWalk.read(graph, name="m")["maps"][0]["scale"], 0.25)
+        self.assertEqual(MaterialWalk.gains(graph), {"opacity": ("gain", "b")})
+
+    def test_a_value_the_graph_states_no_number_of_is_held_and_states_no_scale(self):
+        graph = self._graph(
+            {"id": "gain", "kind": "multiply"},
+            {"id": "fade", "kind": "value"},
+            links=[("tex", "a", "gain", "a"), ("fade", "out", "gain", "b")],
+        )
+        self.assertEqual(MaterialWalk.read(graph, name="m")["maps"], [{"channel": "opacity", "file": "s.png", "output": "a"}])
+        self.assertEqual(MaterialWalk.gains(graph), {"opacity": ("gain", "b")})
+
+    def test_a_product_of_values_is_a_value(self):
+        graph = self._graph(
+            {"id": "gain", "kind": "multiply"},
+            {"id": "both", "kind": "multiply", "values": {"b": 0.5}},
+            {"id": "fade", "kind": "value", "value": 0.5},
+            links=[("tex", "a", "gain", "a"), ("both", "out", "gain", "b"), ("fade", "out", "both", "a")],
+        )
+        reading = MaterialWalk.read(graph, name="m")
+        self.assertEqual(reading["maps"][0]["scale"], 0.25)
+        self.assertNotIn("unread", reading)
+        self.assertEqual(MaterialWalk.gains(graph), {"opacity": ("gain", "b")})
+
+    def test_a_gain_of_one_states_no_scale_and_is_held_all_the_same(self):
+        graph = self._graph({"id": "gain", "kind": "multiply", "values": {"b": 1.0}}, links=[("tex", "a", "gain", "a")])
+        self.assertEqual(MaterialWalk.read(graph, name="m")["maps"], [{"channel": "opacity", "file": "s.png", "output": "a"}])
+        self.assertEqual(MaterialWalk.gains(graph), {"opacity": ("gain", "b")})
+
+    def test_a_gain_over_an_inversion_and_an_inversion_over_a_gain(self):
+        over = self._maps(
+            {"id": "inv", "kind": "invert"},
+            {"id": "gain", "kind": "multiply", "values": {"b": 0.5}},
+            links=[("tex", "a", "inv", "in"), ("inv", "out", "gain", "a")],
+        )
+        self.assertEqual((over[0]["scale"], over[0]["bias"]), (-0.5, 0.5))  # 0.5 * (1 - image)
+        graph = {
+            "nodes": [self.TEX, {"id": "gain", "kind": "multiply", "values": {"b": 0.5}}, {"id": "inv", "kind": "invert"}, {"id": "surface", "kind": "shader"}],
+            "links": [("tex", "a", "gain", "a"), ("gain", "out", "inv", "in"), ("inv", "out", "surface", "opacity")],
+        }
+        under = MaterialWalk.read(graph, name="m")["maps"]
+        self.assertEqual((under[0]["scale"], under[0]["bias"]), (-0.5, 1.0))  # 1 - 0.5 * image
+
+    def test_two_images_are_still_no_map_and_a_value_alone_is_none(self):
+        two = MaterialWalk.read(
+            self._graph(
+                {"id": "gain", "kind": "multiply"},
+                {"id": "more", "kind": "image", "file": "m.png"},
+                links=[("tex", "a", "gain", "a"), ("more", "a", "gain", "b")],
+            ),
+            name="m",
+        )
+        self.assertEqual(two["maps"], [])
+        self.assertIn("two images", two["unread"][0])
+        alone = MaterialWalk.read(
+            {"nodes": [{"id": "fade", "kind": "value", "value": 0.5}, {"id": "surface", "kind": "shader"}], "links": [("fade", "out", "surface", "opacity")]},
+            name="m",
+        )
+        self.assertEqual(alone["maps"], [])
+        self.assertNotIn("unread", alone)
+
+    def test_a_gain_is_where_the_product_is_a_plain_multiply(self):
+        # A factor under 1 mixes the product in: the map still reads at that scale,
+        # but the number on the other input is no gain a scene sets. Added: 2026-12-19
+        mixed = self._graph({"id": "gain", "kind": "multiply", "values": {"b": 0.5, "factor": 0.5}}, links=[("tex", "a", "gain", "a")])
+        self.assertEqual(MaterialWalk.read(mixed, name="m")["maps"][0]["scale"], 0.75)
+        self.assertEqual(MaterialWalk.gains(mixed), {})
+        whole = self._graph({"id": "gain", "kind": "multiply", "values": {"b": 0.5, "factor": 1.0}}, links=[("tex", "a", "gain", "a")])
+        self.assertEqual(MaterialWalk.gains(whole), {"opacity": ("gain", "b")})
+
+    def test_the_read_says_how_nodes_make_it(self):
+        turn = ptk.MaterialFamilies.turn_of
+        self.assertEqual(turn({"channel": "opacity", "file": "s.png"}), ptk.MaterialFamilies.AS_IT_IS)
+        self.assertEqual(turn({"channel": "opacity", "file": "s.png"}), (1.0, False, 1.0))
+        self.assertEqual(turn({"channel": "opacity", "file": "s.png", "scale": 0.5}), (1.0, False, 0.5))
+        self.assertEqual(turn({"channel": "opacity", "file": "s.png", "scale": -1.0, "bias": 1.0}), (1.0, True, 1.0))
+        self.assertEqual(turn({"channel": "opacity", "file": "s.png", "scale": -0.5, "bias": 0.5}), (1.0, True, 0.5))
+        # Every scale and bias is a gain, an inversion and a gain: none is refused.
+        self.assertEqual(turn({"channel": "opacity", "file": "s.png", "scale": -0.5, "bias": 1.0}), (0.5, True, 1.0))
+        before, inverted, after = turn({"channel": "opacity", "file": "s.png", "scale": 2.0, "bias": 0.25})
+        self.assertTrue(inverted)
+        for image in (0.0, 0.3, 1.0):
+            self.assertAlmostEqual(after * (1.0 - before * image), 2.0 * image + 0.25)
+
+
+class TestANumberTheSceneSetsOnTheShader(unittest.TestCase):
+    """A number the scene sets on a shader's own input (a key, a driver: a ``value``)
+    is that input's value, read at what it gives now. A keyed Roughness lost its value
+    from the reading, and a driven Emission Strength was said as an input no channel
+    takes. Added: 2026-12-19"""
+
+    TABLE = {
+        "Shader": {
+            "kind": "shader",
+            "inputs": {"Roughness": "roughness", "Alpha": "opacity"},
+            "values": {
+                "Roughness": "roughness",
+                "Alpha": "opacity",
+                "Strength": "emission_weight",
+                "Level": {"name": "specular_weight", "scale": 2.0},
+            },
+        },
+        "Math": {"kind": "multiply", "inputs": {"A": "a", "B": "b"}, "outputs": {"Out": "out"}, "values": {"A": "a", "B": "b"}},
+    }
+
+    def _read(self, values, *given, links=()):
+        document = {"nodes": [{"id": "bsdf", "type": "Shader", "values": values}, *given], "links": list(links)}
+        return MaterialWalk.read(MaterialWalk.graph(document, self.TABLE), name="m")
+
+    @staticmethod
+    def _value(node_id, number=None):
+        return {"id": node_id, "type": "NodeSocket", "kind": "value", **({} if number is None else {"value": number})}
+
+    @staticmethod
+    def _into(node_id, socket, target="bsdf"):
+        return {"source": node_id, "output": "out", "target": target, "input": socket}
+
+    def test_a_keyed_or_driven_input_keeps_its_value(self):
+        reading = self._read(
+            {"Roughness": 0.3, "Alpha": 0.6, "Strength": 2.0, "Level": 0.25},
+            self._value("k1", 0.3),
+            self._value("k2", 0.6),
+            self._value("k3", 2.0),
+            self._value("k4", 0.25),
+            links=[self._into("k1", "Roughness"), self._into("k2", "Alpha"), self._into("k3", "Strength"), self._into("k4", "Level")],
+        )
+        self.assertEqual(reading["props"], {"roughness": 0.3, "opacity": 0.6, "emission_weight": 2.0, "specular_weight": 0.5})
+        self.assertNotIn("unread", reading)
+
+    def test_the_number_is_what_the_scene_gives_where_the_capture_states_it(self):
+        # A node's own number for an input a node feeds is none it reads by.
+        stale = self._read({"Roughness": 0.9}, self._value("k1", 0.2), links=[self._into("k1", "Roughness")])
+        self.assertEqual(stale["props"], {"roughness": 0.2})
+        untold = self._read({"Roughness": 0.4}, self._value("k1"), links=[self._into("k1", "Roughness")])
+        self.assertEqual(untold["props"], {"roughness": 0.4})
+
+    def test_a_number_through_other_nodes_is_said(self):
+        reading = self._read(
+            {"Roughness": 0.9},
+            {"id": "times", "type": "Math", "values": {"A": 0.5}},
+            self._value("k1", 0.5),
+            links=[self._into("k1", "B", "times"), {"source": "times", "output": "Out", "target": "bsdf", "input": "Roughness"}],
+        )
+        self.assertNotIn("roughness", reading.get("props") or {})
+        self.assertEqual(len([line for line in reading.get("unread") or () if line.startswith("roughness:")]), 1, reading)
 
 
 class TestIntoAStatement(unittest.TestCase):
@@ -283,6 +521,29 @@ class TestAnOcclusionMultipliedIntoBaseColor(unittest.TestCase):
                 )
                 self.assertNotIn("unread", reading)
                 self.assertEqual(MaterialReading.check(reading), [])
+
+    def test_the_multiply_that_puts_it_in_is_named_on_the_occlusion(self):
+        """The multiply is there for the occlusion, whatever is under it: its name is
+        that map's, never the base color's, whose own ``multiply`` is its gain's.
+        Added: 2026-12-20"""
+        gain = ("half", "multiply", {"name": "dim", "values": {"b": 0.5}})
+        occ = ("occ", "multiply", {"name": "shade"})
+        over_an_image = self._read(
+            [self.COLOR, self.AO, gain, occ],
+            [("tex", "rgb", "half", "a"), ("half", "out", "occ", "a"), ("ao", "rgb", "occ", "b"), self.OUT],
+        )
+        self.assertEqual(
+            over_an_image["maps"],
+            [
+                {"channel": "baseColor", "file": "c.png", "names": {"multiply": "dim"}, "scale": 0.5},
+                {"channel": "ambientOcclusion", "file": "ao.png", "names": {"multiply": "shade"}},
+            ],
+        )
+        over_a_color = self._read([self.AO, occ], [("ao", "rgb", "occ", "b"), self.OUT])
+        self.assertEqual(
+            over_a_color["maps"], [{"channel": "ambientOcclusion", "file": "ao.png", "names": {"multiply": "shade"}}]
+        )
+        self.assertEqual(MaterialReading.check(over_an_image), [])
 
     def test_each_names_its_own_image_node(self):
         graph = {
@@ -1242,6 +1503,127 @@ class TestValuesSet(unittest.TestCase):
     def test_a_row_of_no_values_sets_nothing(self):
         self.assertEqual(MaterialWalk.inputs({"kind": "shader"}, {"roughness": 0.3}), {})
         self.assertEqual(MaterialWalk.inputs(self.ROW, None), {})
+
+
+class TestATint(unittest.TestCase):
+    """What an image gives, scaled and offset before anything else reads it, is its tint: a
+    multiply and add right after it, the color a multiply takes, or what it does itself. A
+    color's three were lost, unsaid. Added: 2026-12-22"""
+
+    COLOR = [1.0, 0.5, 0.25]
+
+    def _graph(self, *nodes, links=(), tint=None):
+        image = {"id": "tex", "kind": "image", "file": "s.png", **({"tint": tint} if tint else {})}
+        return {"nodes": [image, *nodes, {"id": "surface", "kind": "shader"}], "links": [*links, ("over", "out", "surface", "baseColor")]}
+
+    def _maps(self, graph):
+        return MaterialWalk.read(graph, name="m")["maps"]
+
+    def test_a_multiply_and_add_right_after_an_image_is_its_tint(self):
+        graph = self._graph({"id": "over", "kind": "multiply_add", "values": {"b": self.COLOR, "c": [0.0, 0.1, 0.0]}}, links=[("tex", "rgb", "over", "a")])
+        (stated,) = self._maps(graph)
+        self.assertEqual(stated, {"channel": "baseColor", "file": "s.png", "tint": {"scale": self.COLOR, "bias": [0.0, 0.1, 0.0]}})
+        self.assertEqual(MaterialWalk.tints(graph), {"baseColor": ("over", {"scale": "b", "bias": "c"})})
+        self.assertEqual(MaterialWalk.gains(graph), {}, "a tint is no gain")
+
+    def test_past_another_node_it_is_none_and_is_said(self):
+        graph = self._graph(
+            {"id": "flip", "kind": "invert"},
+            {"id": "over", "kind": "multiply_add", "values": {"b": self.COLOR}},
+            links=[("tex", "rgb", "flip", "in"), ("flip", "out", "over", "a")],
+        )
+        reading = MaterialWalk.read(graph, name="m")
+        self.assertEqual(reading["maps"], [])
+        self.assertIn("scales and offsets", reading["unread"][0])
+
+    def test_a_color_an_image_is_multiplied_by_is_its_tint_and_one_number_its_gain(self):
+        links = [("tex", "rgb", "over", "a")]
+        graph = self._graph({"id": "over", "kind": "multiply", "values": {"b": self.COLOR}}, links=links)
+        self.assertEqual(self._maps(graph)[0]["tint"], {"scale": self.COLOR})
+        self.assertEqual(MaterialWalk.tints(graph), {"baseColor": ("over", {"scale": "b"})})
+        (gray,) = self._maps(self._graph({"id": "over", "kind": "multiply", "values": {"b": [0.5] * 3}}, links=links))
+        self.assertEqual((gray.get("scale"), "tint" in gray), (0.5, False))
+
+    def test_a_color_the_scene_sets_apart_is_a_tint_though_its_three_are_one_now(self):
+        links = [("tex", "rgb", "over", "a"), ("set", "out", "over", "b")]
+        for apart in (False, True):
+            with self.subTest(apart=apart):
+                (stated,) = self._maps(self._graph({"id": "over", "kind": "multiply"}, {"id": "set", "kind": "value", "value": [0.5] * 3, "apart": apart}, links=links))
+                self.assertEqual("tint" in stated, apart)
+
+    def test_an_image_tints_its_color_and_its_alpha_each_its_own_way(self):
+        tint = {"rgb": {"scale": self.COLOR, "bias": [0.0] * 3}}
+        for output, own in (("rgb", True), ("a", False), ("gray", False)):
+            graph = {"nodes": self._graph(tint=tint)["nodes"], "links": [("tex", output, "surface", "baseColor")]}
+            with self.subTest(output):
+                self.assertEqual("tint" in self._maps(graph)[0], own)
+                self.assertEqual(MaterialWalk.tints(graph), {"baseColor": ("tex", {})} if own else {})
+
+    def test_an_images_own_and_a_nodes_after_it_are_the_two_as_one(self):
+        own = {"rgb": {"scale": [2.0] * 3, "bias": [1.0, 0.0, 0.0]}}
+        graph = self._graph({"id": "over", "kind": "multiply_add", "values": {"b": self.COLOR, "c": [0.0, 0.1, 0.0]}}, links=[("tex", "rgb", "over", "a")], tint=own)
+        self.assertEqual(self._maps(graph)[0]["tint"], {"scale": [2.0, 1.0, 0.5], "bias": [1.0, 0.1, 0.0]})
+        self.assertEqual(MaterialWalk.tints(graph), {}, "no one node holds it")
+
+
+class TestMapsThatShareANode(unittest.TestCase):
+    """One node that lays the images of several maps was built as one each: what drives it
+    drove one of them. A map says whose placement is its own too. Added: 2026-12-22"""
+
+    LAID = {"scale": [2.0, 1.0]}
+
+    def _shares(self, *images):
+        nodes = [{"id": f"tex{n}", "kind": "image", "uv": dict(self.LAID), **image} for n, image in enumerate(images)]
+        links = [(node["id"], "rgb", "surface", channel) for node, channel in zip(nodes, ("baseColor", "roughness"))]
+        maps = MaterialWalk.read({"nodes": [*nodes, {"id": "surface", "kind": "shader"}], "links": links}, name="m")["maps"]
+        return [stated["uv"].get("shares") for stated in maps]
+
+    def test_two_images_one_node_lays(self):
+        self.assertEqual(self._shares({"file": "a.png", "placer": "lay"}, {"file": "b.png", "placer": "lay"}), [None, "baseColor"])
+
+    def test_two_nodes_that_lay_two_images_alike_need_no_word(self):
+        self.assertEqual(self._shares({"file": "a.png", "placer": "one"}, {"file": "b.png", "placer": "two"}), [None, None])
+
+    def test_two_nodes_that_lay_one_file_alike_now_and_the_scene_moves_stay_two(self):
+        one, two = {"file": "a.png", "placer": "one"}, {"file": "a.png", "placer": "two"}
+        self.assertEqual(self._shares(one, two), [None, None])
+        self.assertEqual(self._shares({**one, "moves": True}, two), [None, "roughness"])
+        self.assertEqual(self._shares(one, {**two, "moves": True}), [None, "roughness"])
+
+
+class TestMapsThatShowOneSequence(unittest.TestCase):
+    """Which image of a sequence a map shows was no part of a reading. Added: 2026-12-23"""
+
+    def _maps(self, *images):
+        nodes = [{"id": f"tex{n}", "kind": "image", "file": "reel.0001.png", **image} for n, image in enumerate(images)]
+        links = [(nodes[min(at, len(nodes) - 1)]["id"], "rgb", "surface", channel) for at, channel in enumerate(("baseColor", "roughness"))]
+        return MaterialWalk.read({"nodes": [*nodes, {"id": "surface", "kind": "shader"}], "links": links}, name="m")["maps"]
+
+    def test_two_maps_of_one_node_say_so_where_the_scene_moves_it(self):
+        plays = {"image": 2, "start": 5}
+        self.assertEqual([stated["sequence"] for stated in self._maps({"sequence": plays})], [plays, plays])
+        self.assertEqual([stated["sequence"] for stated in self._maps({"sequence": plays, "sequence_moves": True})], [plays, {**plays, "shares": "baseColor"}])
+
+    def test_two_nodes_that_show_one_now_and_the_scene_moves_stay_two(self):
+        still = {"sequence": {"image": 2}}
+        self.assertEqual([stated["sequence"].get("shares") for stated in self._maps(still, dict(still))], [None, None])
+        self.assertEqual([stated["sequence"].get("shares") for stated in self._maps({**still, "sequence_moves": True}, dict(still))], [None, "roughness"])
+
+    def test_an_image_that_is_no_sequence_says_none(self):
+        self.assertNotIn("sequence", self._maps({})[0])
+
+
+class TestTheUnitAnInputIsHeldIn(unittest.TestCase):
+    """A weight a shader holds as half of a reading's was no number a rig could drive.
+    Added: 2026-12-22"""
+
+    def test_a_scale_and_an_offset_say_it_and_any_other_form_does_not(self):
+        row = {"values": {"metalness": "metallic", "level": {"name": "specular_weight", "scale": 2.0}, "transparency": {"name": "opacity", "form": "inverse"}, "power": {"name": "roughness", "form": "shininess"}}}
+        self.assertEqual(
+            MaterialWalk.units(row),
+            {"metalness": ("metallic", 1.0, 0.0), "level": ("specular_weight", 2.0, 0.0), "transparency": ("opacity", -1.0, 1.0)},
+        )
+        self.assertEqual(MaterialWalk.units(None), {})
 
 
 if __name__ == "__main__":

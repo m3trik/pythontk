@@ -40,7 +40,9 @@ except ImportError:
     CV2_AVAILABLE = False
 
 # From this package:
+from pythontk.file_utils._file_utils import FileUtils
 from pythontk.img_utils._img_utils import ImgUtils
+from pythontk.img_utils._output_dirs import _OutputDirs
 
 logger = logging.getLogger(__name__)
 
@@ -131,13 +133,16 @@ class ImageCurator:
         When ``overwrite_output`` is True (default) any pre-existing
         per-source output directory is **emptied** before being
         repopulated. This guards against re-runs at a different
-        threshold leaving stale files mixed with new ones.
+        threshold leaving stale files mixed with new ones. One that is a
+        source, or holds one, is written over instead; an output directory
+        that is another source raises ``ValueError``.
         """
         if not self.is_available():
             logger.error("cv2 not available; cannot curate images.")
             return list(source_dirs)
         if not source_dirs:
             return []
+        out_dirs = _OutputDirs.of(source_dirs, output_root, suffix)
         os.makedirs(output_root, exist_ok=True)
 
         # 1. Scan; 2. cluster; 3. select — shared with :meth:`preview` (DRY).
@@ -162,44 +167,18 @@ class ImageCurator:
             f"sharpness floor {sharpness_floor})"
         )
 
-        # 4. Write per-source output dirs. Stems are collision-proofed:
-        # same-basename sources (capA/images + capB/images) would otherwise
-        # map to one out_dir and the second source's purge would delete the
-        # first's just-copied files.
-        out_dirs: List[str] = []
+        # 4. Write per-source output dirs.
         kept_by_src = {d: [] for d in source_dirs}
         for record in kept:
             kept_by_src[record[0]].append(record)
-        stems = ImgUtils.unique_dir_stems(source_dirs)
-        for src_dir, stem in zip(source_dirs, stems):
-            out_dir = os.path.join(output_root, stem + suffix)
-            if overwrite_output and os.path.isdir(out_dir):
-                # Purge stale survivors from any previous run at a
-                # different threshold — unless the output resolves onto the
-                # source dir itself (e.g. output_root=parent + suffix=""),
-                # where the purge would delete the capture before it is
-                # copied. The scan has already run by this point, so its
-                # records outlive the delete and every copy below then fails
-                # against a source that is gone: the capture is destroyed and
-                # curate still returns the out_dir. Same guard, same reason,
-                # as ExposureEqualizer.equalize_directories.
-                if os.path.normcase(os.path.normpath(out_dir)) == os.path.normcase(
-                    os.path.normpath(src_dir)
-                ):
-                    logger.warning(
-                        f"Output dir resolves onto the source dir ({out_dir}); "
-                        f"skipping purge. Survivors stay in place and culled "
-                        f"frames are NOT removed."
-                    )
-                else:
-                    shutil.rmtree(out_dir, ignore_errors=True)
+        for src_dir, out_dir in zip(source_dirs, out_dirs):
+            if overwrite_output:
+                _OutputDirs.clear(out_dir, source_dirs)
             os.makedirs(out_dir, exist_ok=True)
             count = 0
             for _src, path, _h, _s in kept_by_src.get(src_dir, []):
                 dest = os.path.join(out_dir, os.path.basename(path))
-                if os.path.normcase(os.path.normpath(path)) == os.path.normcase(
-                    os.path.normpath(dest)
-                ):
+                if FileUtils.is_same_file(path, dest):
                     # In-place run: the survivor is already where it belongs,
                     # and copy2 onto itself raises SameFileError.
                     count += 1
@@ -209,7 +188,6 @@ class ImageCurator:
                     count += 1
                 except Exception as e:
                     logger.error(f"Copy failed {path} -> {dest}: {e}")
-            out_dirs.append(out_dir)
             logger.info(f"  {src_dir}: kept {count}")
         return out_dirs
 

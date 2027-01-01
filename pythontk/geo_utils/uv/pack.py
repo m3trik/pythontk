@@ -68,6 +68,8 @@ Verified engine facts this wrapper relies on (xatlas 0.0.11):
   inherited so an engine default change cannot silently alter results.
 """
 
+import time
+from collections import deque
 from dataclasses import dataclass, field
 from typing import Any, Callable, List, NamedTuple, Optional, Sequence, Tuple
 
@@ -143,6 +145,54 @@ class PackIslandsResult:
     #: face (the engine drops it and could split the island through it), a
     #: collapsed one, and any the engine did not move as one piece.
     boxed: List[int] = field(default_factory=list)
+
+
+class _RestedAtlases:
+    """The engine module for one pack, letting each atlas go only once its
+    threads sleep.
+
+    An atlas starts a thread per core and, as it goes, wakes and waits for them
+    one by one, with the GIL held (engine 0.0.11, ``~TaskScheduler``). A bake
+    sat there at 0 CPU for good, which two things do:
+
+    - The wake is given without the thread's lock, so one that is just about to
+      sleep misses it and is waited for forever. Threads are about to sleep
+      right after a run and at no other time, so an atlas rests first.
+    - Beside other busy programs each wake waited its turn: 350 ms an atlas, 40
+      atlases a pack. At a raised priority it is 3 ms.
+    """
+
+    #: Seconds an atlas rests after its run.
+    REST = 0.05
+    #: Atlases resting at once; past it the oldest goes, so a search of quick
+    #: runs waits for none but the last.
+    MOST = 16
+
+    def __init__(self, xatlas):
+        from pythontk.core_utils.app_launcher import AppLauncher
+
+        self.PackOptions = xatlas.PackOptions
+        self._xatlas = xatlas
+        self._resting = deque()  # (when it was made, atlas)
+        self._raised = AppLauncher.raised_priority()
+
+    def Atlas(self):
+        now = time.perf_counter()
+        self._resting.append((now, self._xatlas.Atlas()))
+        if len(self._resting) > self.MOST:
+            # The oldest's run ended before the next atlas was made.
+            time.sleep(max(0.0, self._resting[1][0] + self.REST - now))
+            self._resting.popleft()
+        return self._resting[-1][1]
+
+    def __enter__(self):
+        self._raised.__enter__()
+        return self
+
+    def __exit__(self, *exc):
+        time.sleep(self.REST if self._resting else 0.0)
+        self._resting.clear()
+        self._raised.__exit__(*exc)
 
 
 class UvPack(HelpMixin):
@@ -517,9 +567,34 @@ class UvPack(HelpMixin):
                 indexing past its mesh's UVs, or zero UV area in fixed-page
                 mode.
         """
-        import numpy as np
+        with _RestedAtlases(cls.resolve(required=True)) as xatlas:
+            return cls._pack_islands(
+                xatlas,
+                meshes,
+                padding,
+                rotate,
+                brute_force,
+                resolution,
+                pages,
+                align_to_axis,
+                surface_areas,
+            )
 
-        xatlas = cls.resolve(required=True)
+    @classmethod
+    def _pack_islands(
+        cls,
+        xatlas,
+        meshes,
+        padding,
+        rotate,
+        brute_force,
+        resolution,
+        pages,
+        align_to_axis,
+        surface_areas,
+    ) -> PackIslandsResult:
+        """:meth:`pack_islands`' work, on the engine module *xatlas*."""
+        import numpy as np
 
         if not meshes:
             raise ValueError("No meshes to pack.")
@@ -747,41 +822,30 @@ class UvPack(HelpMixin):
             padding=max(2, round(3 * int(atlas) / 2048)),
         )
 
-    #: :meth:`island_overlaps`' probe size bounds, texels per side: 0.1-0.4 s
-    #: on a 17,724-triangle production layout at 1024-2048.
-    OVERLAP_PROBE = (256, 2048)
-
     @classmethod
-    def island_overlaps(cls, meshes: Sequence[Tuple[Any, Any]], size: int = 1024) -> int:
-        """Texels where triangles of two DIFFERENT islands meet -- what a pack
-        must never leave, across every mesh given (they share one page).
+    def island_overlaps(cls, meshes: Sequence[Tuple[Any, Any]]) -> int:
+        """Triangles that lie on another island's -- what a pack must never
+        leave, across every mesh given (they share one page).
 
         A fold inside one island is the layout's own and does not count: the
         pack moves each island as one piece, so it neither makes nor mends one.
-        Every island is rasterized with a key of its own
-        (``UvTransfer.build``, which counts a texel two triangles claim with
-        different keys); triangles of one island share theirs, so a shared
-        edge or a fold never counts.
+        Found exactly (:meth:`~pythontk.geo_utils.uv.check.UvCheck.overlap`):
+        islands that touch do not count, one a millionth of the page inside
+        another does.
 
         Parameters:
             meshes: ``(uvs, triangles)`` per mesh, as :meth:`pack_islands`
                 takes them; UVs in the page's 0-1 (V up).
-            size: The map's texels per side, probed at that size within
-                :attr:`OVERLAP_PROBE`. Each texel is judged at its centre, so
-                islands apart never count; an overlap under a probe texel can
-                go unseen.
 
         Returns:
-            int: Texel samples two islands claim; 0 for a correct pack.
+            int: How many triangles are at fault; 0 for a correct pack.
         """
-        import math
-
         import numpy as np
 
-        from pythontk.geo_utils.uv.transfer import UvTransfer
+        from pythontk.geo_utils.uv.check import UvCheck
         from pythontk.math_utils._math_utils import MathUtils
 
-        layout, keys, base = [], [], 0
+        layout, islands, base = [np.zeros((0, 3, 2))], [np.zeros(0, dtype=np.int64)], 0
         for uvs, tris in meshes:
             uv_arr = np.asarray(uvs, dtype=np.float64).reshape(-1, 2)
             tri_arr = np.asarray(tris, dtype=np.int64).reshape(-1, 3)
@@ -789,22 +853,10 @@ class UvPack(HelpMixin):
                 continue
             island = np.asarray(MathUtils.connected_components(len(uv_arr), tri_arr))
             layout.append(uv_arr[tri_arr])
-            keys.append(island[tri_arr] + base)
+            islands.append(island[tri_arr[:, 0]] + base)
             base += int(island.max()) + 1
-        if not layout:
-            return 0
-        # A 2D key grid: neighboring keys sit 1/side apart, past the 1e-3 the
-        # table tells two keys apart by while side <= 500. Past 250,000
-        # islands the keys repeat (id modulo the grid): two islands sharing one
-        # are told apart by nothing, so an overlap between exactly those two
-        # goes unseen.
-        side = min(max(2, math.ceil(math.sqrt(base))), 500)
-        ids = np.concatenate(keys) % (side * side)
-        key = np.stack([(ids % side + 0.5) / side, (ids // side + 0.5) / side], axis=-1)
-        low, high = cls.OVERLAP_PROBE
-        probe = int(min(max(int(size), low), high))
-        table = UvTransfer.build(key, np.concatenate(layout), probe, supersample=1)
-        return int(table.overlaps)
+        found = UvCheck(np.concatenate(layout)).overlap(groups=np.concatenate(islands))
+        return len(found.faces)
 
     #: Rounds of re-packing an island the engine did not keep rigid by its
     #: bounds. One is the rule (a degenerate face is boxed before the first);

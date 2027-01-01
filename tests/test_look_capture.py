@@ -18,15 +18,17 @@ import unittest
 import numpy as np
 from PIL import Image
 
+from pythontk import SceneRecords
 from pythontk.net_utils.preview.look_capture import LookCapture
 
 #: A template's ``lightmaps`` record, as its GLB carries it: two objects baked
-#: into a map each, and the probe -- every length in meters (version 4).
+#: into a map each, and the probe -- every length in meters.
 MANIFEST = {
-    "version": 4,
+    "version": SceneRecords.LIGHTMAPS.version,
     "objects": [
         {
             "name": name,
+            "name_id": name,
             "map": f"{name}_Lightmap.exr",
             "scaleOffset": [1.0, 1.0, 0.0, 0.0],
             "hierarchy": [name],
@@ -182,7 +184,7 @@ class TestPayload(unittest.TestCase):
         the carry), in the version it declares. One in a scene's extras -- no
         place a reader reads -- or of another version is none: the template
         is re-exported. Added: 2026-10-20"""
-        from pythontk import SceneRecords, TempArtifacts
+        from pythontk import TempArtifacts
 
         artifacts = TempArtifacts("look_capture_manifest", policy="scoped")
         self.addCleanup(artifacts.cleanup)
@@ -223,7 +225,7 @@ class TestPayload(unittest.TestCase):
         as none in silence: a relight swapped nothing and nothing said why.
         The record is refused with the one sentence every reader says
         (``SceneRecords.accepted``). Added: 2026-12-04"""
-        from pythontk import SceneRecords, TempArtifacts
+        from pythontk import TempArtifacts
 
         artifacts = TempArtifacts("look_capture_stale", policy="scoped")
         self.addCleanup(artifacts.cleanup)
@@ -252,7 +254,7 @@ class TestPayload(unittest.TestCase):
         Added: 2026-12-04"""
         from unittest import mock
 
-        from pythontk import SceneRecords, TempArtifacts
+        from pythontk import TempArtifacts
 
         artifacts = TempArtifacts("look_capture_said_once", policy="scoped")
         self.addCleanup(artifacts.cleanup)
@@ -286,7 +288,7 @@ class TestPayload(unittest.TestCase):
         template's record lights an object with -- the entry resolved to its
         node, its map riding the file -- keyed by the record's own file name,
         which the viewer swaps by (``LookCapture.maps``)."""
-        from pythontk import SceneRecords, TempArtifacts
+        from pythontk import TempArtifacts
 
         artifacts = TempArtifacts("look_capture_bound", policy="scoped")
         self.addCleanup(artifacts.cleanup)
@@ -294,7 +296,7 @@ class TestPayload(unittest.TestCase):
             artifacts,
             {
                 "asset": {"version": "2.0"},
-                "nodes": [{"name": "ROOM", "mesh": 0}],
+                "nodes": [{"name": "ROOM", "mesh": 0, "extras": {SceneRecords.OBJECT_ID: "ROOM"}}],
                 "meshes": [{"primitives": [{"attributes": {"TEXCOORD_1": 0}}]}],
                 "bufferViews": [_media_view("ROOM_Lightmap.exr")],
                 "extras": {SceneRecords.LIGHTMAPS.key: MANIFEST},
@@ -310,10 +312,8 @@ class TestPayload(unittest.TestCase):
         """``bound_maps(gltf)`` reads the record the file carries: the block
         0.20.0 handed it is no parameter of 0.21.0 (no workspace caller passed
         one, so no deprecation window)."""
-        from pythontk import SceneRecords
-
         gltf = {
-            "nodes": [{"name": "ROOM", "mesh": 0}],
+            "nodes": [{"name": "ROOM", "mesh": 0, "extras": {SceneRecords.OBJECT_ID: "ROOM"}}],
             "meshes": [{"primitives": [{"attributes": {"TEXCOORD_1": 0}}]}],
             "bufferViews": [_media_view("ROOM_Lightmap.exr")],
             "extras": {SceneRecords.LIGHTMAPS.key: MANIFEST},
@@ -333,12 +333,10 @@ class TestPayload(unittest.TestCase):
         with, once, under the record's own spelling -- its view joined without
         case, as every reader joins it. An entry whose node is not here, or
         whose map rides nothing, binds none. Added: 2026-11-07"""
-        from pythontk import SceneRecords
-
         record = dict(
             MANIFEST,
             objects=[
-                {"name": n, "map": m, "scaleOffset": [1.0, 1.0, 0.0, 0.0], "hierarchy": [n]}
+                {"name": n, "name_id": n, "map": m, "scaleOffset": [1.0, 1.0, 0.0, 0.0], "hierarchy": [n]}
                 for n, m in (
                     ("ROOM", "ROOM_Lightmap.exr"),
                     ("CHAIR", "ROOM_Lightmap.exr"),
@@ -350,7 +348,7 @@ class TestPayload(unittest.TestCase):
         )
         nodes = ("ROOM", "CHAIR", "DESK", "BARE")
         gltf = {
-            "nodes": [{"name": n, "mesh": 0} for n in nodes],
+            "nodes": [{"name": n, "mesh": 0, "extras": {SceneRecords.OBJECT_ID: n}} for n in nodes],
             "meshes": [{"primitives": [{"attributes": {"TEXCOORD_1": 0}}]}],
             "bufferViews": [
                 _media_view("ROOM_Lightmap.exr"),
@@ -385,10 +383,9 @@ class TestPayload(unittest.TestCase):
         seen = np.zeros((4, 8, 3), np.float32)
         seen[0, 0] = 9.0
         layer = np.full((2, 4, 3), 0.5, np.float32)
-        table = [{"name": "TABLE", "hierarchy": ["TABLE"]}]
         layers = [
-            {"receivers": "probe", "materials": [], "objects": [], "image": seen},
-            {"receivers": "interior", "materials": ["tableMat"], "objects": table, "image": layer},
+            {"receivers": "probe", "materials": [], "nodes": [], "image": seen},
+            {"receivers": "interior", "materials": ["tableMat"], "nodes": [3], "image": layer},
         ]
         bakes = {"SCENE_Probe.exr": raw}
         capture = LookCapture("template.glb")
@@ -402,7 +399,7 @@ class TestPayload(unittest.TestCase):
             return data.reshape(shape + (4,))[..., :3].astype(np.float32)
 
         np.testing.assert_allclose(half(payload["probe"], (4, 8)), raw + seen, rtol=2e-3)
-        self.assertEqual(copy["objects"], table)
+        self.assertEqual(copy["nodes"], [3])
         self.assertEqual(copy["materials"], ["tableMat"])
         self.assertEqual((copy["width"], copy["height"]), (4, 2))
         boxed = raw.reshape(2, 2, 4, 2, 3).mean((1, 3))
@@ -432,10 +429,9 @@ class TestPayload(unittest.TestCase):
         self.assertGreater(float(seen.max()), 0.0, "the fixture's light must reach the probe")
         raw = np.full((8, 16, 3), 0.25, np.float32)
         layer = np.full((4, 8, 3), 0.5, np.float32)
-        table = [{"name": "TABLE", "hierarchy": ["TABLE"]}]
         layers = [
-            {"receivers": "probe", "materials": [], "objects": [], "image": seen},
-            {"receivers": "interior", "materials": ["tableMat"], "objects": table, "image": layer},
+            {"receivers": "probe", "materials": [], "nodes": [], "image": seen},
+            {"receivers": "interior", "materials": ["tableMat"], "nodes": [3], "image": layer},
         ]
         capture = LookCapture("template.glb")
         capture._manifest = manifest
@@ -464,7 +460,7 @@ class TestPayload(unittest.TestCase):
         does not carry is refused, with the one sentence for a named file that
         is missing (``SceneRecords.unfound``): nothing is drawn on the lit
         probe, which would count its lights twice. Added: 2026-12-05"""
-        from pythontk import SceneRecords, TempArtifacts
+        from pythontk import TempArtifacts
 
         artifacts = TempArtifacts("look_capture_no_environment", policy="scoped")
         self.addCleanup(artifacts.cleanup)
@@ -507,7 +503,7 @@ class TestPayload(unittest.TestCase):
         capture._manifest, capture._maps = manifest, {}
         capture._probe_pixels = raw
         capture._probe_payload = dict(PLACED, width=16, height=8, b64="")
-        layers = [{"receivers": "probe", "materials": [], "objects": [], "image": np.zeros_like(raw)}]
+        layers = [{"receivers": "probe", "materials": [], "nodes": [], "image": np.zeros_like(raw)}]
         light = {"type": "point", "position": [0.0, 2.0, 0.0], "intensity": 1.0}
         with (
             mock.patch.object(MeshConvert, "highlight_probe_layers", return_value=layers),
@@ -524,7 +520,7 @@ class TestPayload(unittest.TestCase):
         again. Added: 2026-12-05"""
         from unittest import mock
 
-        from pythontk import SceneRecords, TempArtifacts
+        from pythontk import TempArtifacts
 
         artifacts = TempArtifacts("look_capture_said_once", policy="scoped")
         self.addCleanup(artifacts.cleanup)

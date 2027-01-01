@@ -385,12 +385,12 @@ class LookCapture:
                 if image.shape == pixels.shape:
                     probe["b64"] = self._half_b64(pixels + image)
                 continue
-            if not layer.get("objects"):
+            if not layer.get("nodes"):
                 continue
             complete = _Highlights._complete_copy(pixels, image)
             copies.append(
                 {
-                    "objects": layer["objects"],
+                    "nodes": layer["nodes"],
                     "materials": layer["materials"],
                     "width": int(complete.shape[1]),
                     "height": int(complete.shape[0]),

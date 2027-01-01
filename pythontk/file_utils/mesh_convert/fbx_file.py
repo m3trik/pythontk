@@ -140,6 +140,8 @@ class _FbxFileInternal:
     _SCALAR_PROPS = {
         b"Y": ("<h", 2),
         b"C": ("<b", 1),
+        b"Z": ("<b", 1),  # the FBX SDK's one byte, a DCC's char or byte attribute
+        b"B": ("<?", 1),  # a bool, in other writers
         b"I": ("<i", 4),
         b"F": ("<f", 4),
         b"D": ("<d", 8),
@@ -226,6 +228,8 @@ class _FbxFileInternal:
         if not decode and name in span_arrays:
             decode = "span"
         props = [cls._read_property(f, decode, raw_payloads) for _ in range(prop_count)]
+        if name == "P" and props[1:2] == [b"UByte"]:  # its bytes have no sign: 200 is not -56
+            props[4:] = [p % 256 if isinstance(p, int) else p for p in props[4:]]
         sentinel = 25 if wide else 13
         children: List[Dict[str, Any]] = []
         while f.tell() < end - sentinel:
@@ -1051,6 +1055,16 @@ class FbxFile(_FbxFileInternal):
         + ("Primary Visibility", "Casts Shadows", "Receive Shadows")
     )
 
+    @staticmethod
+    def decoded(name: str) -> str:
+        """*name* with each character the FBX SDK escaped for an importer whose names
+        cannot hold it (``fanFBXASC046001``: ``fan.001``), a byte of its UTF-8 each."""
+        return re.sub(
+            r"(?:FBXASC[01]\d\d|FBXASC2[0-4]\d|FBXASC25[0-5])+",
+            lambda run: bytes(map(int, run[0].split("FBXASC")[1:])).decode("utf-8", "replace"),
+            name,
+        )
+
     @classmethod
     def own_properties(cls, names: Iterable[str]) -> Set[str]:
         """Which of *names*, one object's custom properties, are the format's own
@@ -1059,7 +1073,7 @@ class FbxFile(_FbxFileInternal):
         use (``Color``, ``Show``) counts only beside one that does not. A name is
         read as the FBX SDK escapes it too (``CastsFBXASC032Shadows``), for an
         importer whose names hold no space."""
-        spelled = {name: re.sub(r"FBXASC(\d{3})", lambda code: chr(int(code[1])), name) for name in names}
+        spelled = {name: cls.decoded(name) for name in names}
         own = {name for name, text in spelled.items() if text in cls.NODE_PROPERTIES}
         if own:
             own |= {name for name, text in spelled.items() if text in cls._NODE_PROPERTIES_IN_USE}
@@ -1264,9 +1278,15 @@ class FbxFile(_FbxFileInternal):
         bare name at the scene root (or for a record no Model holds) -- what
         tells a grouped module's own-named carrier from the scene's
         (``SceneStoreBase.is_scene_carrier``)."""
+        names = self.lineage(record)
+        return "|".join(names) if names else None
+
+    def lineage(self, record: Dict[str, Any]) -> List[str]:
+        """The names :meth:`object_path` joins, from the scene root; none for a record
+        without one."""
         name = self.object_name(record)
         if name is None:
-            return None
+            return []
         parents = self._model_parents()
         names = self._model_names()
         oid = record["props"][0] if record["props"] else None
@@ -1275,7 +1295,7 @@ class FbxFile(_FbxFileInternal):
             oid = parents[oid]
             seen.add(oid)
             parts.append(names.get(oid) or str(oid))  # unnamed: still a parent
-        return "|".join(reversed(parts))
+        return parts[::-1]
 
     def _model_names(self) -> Dict[Any, str]:
         """Each Model's display name, by its id (read once)."""
@@ -1951,6 +1971,25 @@ class FbxFile(_FbxFileInternal):
             for take, channels in self._take_key_curves(properties, user, kind).items()
         }
 
+    @classmethod
+    def _arrays_of(cls, record: Mapping[str, Any]) -> Dict[str, Any]:
+        """A curve's arrays, and the letter by which each end of it repeats."""
+        arrays: Dict[str, Any] = {}
+        for child in record["children"]:
+            if child["name"] in cls.CURVE_ARRAYS and child["props"]:
+                arrays[child["name"]] = child["props"][0]
+            elif child["name"] in ("Pre-Extrapolation", "Post-Extrapolation"):
+                kind = next((c["props"][0] for c in child["children"] if c["name"] == "Type" and c["props"]), None)
+                if kind is not None:
+                    arrays[child["name"]] = kind
+        return arrays
+
+    @staticmethod
+    def _shown(visibility: float) -> bool:
+        """Whether a Model of this ``Visibility`` is seen: at any but 0, as other programs
+        play it, one that states an opacity there among them."""
+        return bool(visibility)
+
     def _take_key_curves(
         self,
         properties: Collection[str] = (),
@@ -1982,11 +2021,7 @@ class FbxFile(_FbxFileInternal):
             if what == "AnimationStack":
                 stacks.append(uid)
             elif what == "AnimationCurve":
-                arrays[uid] = {
-                    child["name"]: child["props"][0]
-                    for child in record["children"]
-                    if child["name"] in self.CURVE_ARRAYS and child["props"]
-                }
+                arrays[uid] = self._arrays_of(record)
             elif what == kind and user:
                 users[uid] = {
                     p["props"][0].decode("utf-8", "replace")
@@ -2206,13 +2241,7 @@ class FbxFile(_FbxFileInternal):
             props = record["props"]
             if not props or not isinstance(props[0], int):
                 continue
-            arrays = None
-            if record["name"] == "AnimationCurve":
-                arrays = {
-                    child["name"]: child["props"][0]
-                    for child in record["children"]
-                    if child["name"] in self.CURVE_ARRAYS and child["props"]
-                }
+            arrays = self._arrays_of(record) if record["name"] == "AnimationCurve" else None
             display = self.display_name(props[1]) if len(props) > 1 else None
             rows.append((record["name"], props[0], display or "", arrays))
         return self._build_take_model(rows, source.connections())

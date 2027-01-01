@@ -5,9 +5,8 @@
 One layout, two containers: the GLB carries the ``articulation`` record as the
 FBX's carrier holds it, on its own ``data_export`` node (``RecordSpec.glb_verbatim``),
 and binds nothing -- no joint or grabbed part to a node index. A reader
-resolves each rig's joints by name in the file's own scene (one assignment
-over every node, the rule every record shares: ``_media.py``,
-``kernel/resolve.js``), each grabbed part by name under its joint's node, and
+finds each rig's joints and grabbed parts by the ids their nodes carry (the
+rule every record shares: ``RecordIds``, ``kernel/resolve.js``), and
 poses every part from its parent JOINT's pose, whatever node it hangs under.
 What a reader cannot pose is said, never guessed (:meth:`_Articulation.findings`):
 by this build as it carries the record, by ``MeshConvert.verify_glb`` and by
@@ -59,20 +58,14 @@ class _Articulation:
     ) -> List[Tuple[int, str]]:
         """``[(logging level, text)]``: what a reader of *gltf* cannot pose
         of its ``articulation`` record (*record*, else the one a viewer of
-        it reads: the file's own), each said once, as every reader
-        resolves the record:
+        it reads: the file's own), each said once, as every reader finds what the
+        record points at (``RecordIds``):
 
-        - a rig's joints resolved by name over every node as ONE assignment
-          (the record rule, ``_Media.resolve_entries``: exactly, else by the
-          name after the last ``:``): a joint two nodes answer leaves its rig
-          unposed (a warning: posed from a guess, one part would turn
-          another's); a rig none of whose joints is in the file is out of
-          scope (an exported subset of a scene-wide record: info); a rig only
-          some of whose joints are is unposed (a warning);
-        - each grabbed part resolved by name over its joint's node and the
-          nodes below it: one that resolves to no single node is not
-          grabbable (a warning) -- a production assembly repeats part names,
-          and the joint says which one is meant.
+        - a rig is each node its first joint is, with its other joints the ones
+          beside that: one whose first joint is no node of the file, and one with a
+          joint the file does not say, are unposed (a warning);
+        - a part that is no node beside the joint it rides is not grabbable (a
+          warning).
 
         A rig whose root joints hang under different nodes is posed: each
         root's chain is posed and solved in the space its own root hangs
@@ -87,76 +80,31 @@ class _Articulation:
             )
         if not isinstance(record, dict):
             return []
-        media = self._mc._media
-        rigs = [rig for rig in record.get("rigs") or [] if isinstance(rig, dict)]
-        joints_of = [
-            [j for j in rig.get("joints") or [] if isinstance(j, dict)] for rig in rigs
-        ]
-        resolved = media.resolved(gltf, [j for js in joints_of for j in js], meshes=False)
-        index_of = {id(node): i for i, node in enumerate(gltf.get("nodes") or [])}
+        ids = self._mc._media.record_ids(gltf)
         found: List[Tuple[int, str]] = []
-        out_of_scope = 0
-        at = 0
-        for rig, joints in zip(rigs, joints_of):
-            mine, at = resolved[at : at + len(joints)], at + len(joints)
-            name = rig.get("name")
-            tied = [(e.get("name"), leaves) for e, _n, status, leaves in mine if status == "ambiguous"]
-            if tied:
-                joint, leaves = tied[0]
-                found.append(
-                    (
-                        logging.WARNING,
-                        f"rig {name!r}: joint {joint!r} names several nodes "
-                        f"({', '.join(leaves)}) -- ambiguous, the rig is not posed.",
-                    )
-                )
-                continue
-            missing = [e.get("name") for e, nodes, _s, _l in mine if not nodes]
-            if not joints or len(missing) == len(joints):
-                out_of_scope += 1
-                continue
-            if missing:
-                found.append(
-                    (
-                        logging.WARNING,
-                        f"rig {name!r}: joints not in this file ({', '.join(map(str, missing))})"
-                        " -- the rig is not posed.",
-                    )
-                )
-                continue
-            bound = [index_of[id(found_nodes[0])] for _e, found_nodes, _s, _l in mine]
-            for entry in rig.get("grab") or []:
-                part = entry.get("node") if isinstance(entry, dict) else None
-                joint = entry.get("joint") if isinstance(entry, dict) else None
-                if not (isinstance(joint, int) and 0 <= joint < len(bound)):
-                    found.append(
-                        (
-                            logging.WARNING,
-                            f"rig {name!r}: grab part {part!r} rides no joint of the "
-                            f"rig ({joint!r}); it is not grabbable.",
-                        )
-                    )
+        unmet: List[str] = []
+        for rig in record.get("rigs") or []:
+            joints = [j for j in rig.get("joints") or [] if isinstance(j, dict)] if isinstance(rig, dict) else []
+            name = rig.get("name") if joints else None
+            roots = ids.of(joints[0], "name") if joints else []
+            if joints and not roots:
+                unmet.append(str(joints[0].get("name")))
+            for root in roots:
+                bound = [root, *(next(iter(ids.of(joint, "name", root)), None) for joint in joints[1:])]
+                missing = [str(joint.get("name")) for joint, node in zip(joints, bound) if node is None]
+                if missing:
+                    said = f"rig {name!r}: joints not in this file ({', '.join(missing)}) -- the rig is not posed."
+                    found.append((logging.WARNING, said))
                     continue
-                ((_e, held, status, _l),) = media.resolved(
-                    gltf, [{"name": part}], meshes=False, under=bound[joint]
-                )
-                if not held:
-                    found.append(
-                        (
-                            logging.WARNING,
-                            f"rig {name!r}: grab part {part!r} is "
-                            f"{'ambiguous' if status == 'ambiguous' else 'not found'} "
-                            f"under joint {joints[joint].get('name')!r}; it is not "
-                            "grabbable.",
-                        )
-                    )
-        if out_of_scope:
-            found.append(
-                (
-                    logging.INFO,
-                    f"{out_of_scope} rig(s) the record covers are not in this "
-                    "file (a scene-wide record, an exported subset); a reader "
-                    "passes them over.",
-                )
-            )
+                for entry in rig.get("grab") or []:
+                    part, at = (entry.get("node"), entry.get("joint")) if isinstance(entry, dict) else (None, None)
+                    if not (isinstance(at, int) and 0 <= at < len(bound)):
+                        why = f"rides no joint of the rig ({at!r})"
+                    elif not ids.of(entry, "node", bound[at]):
+                        why = f"is not in this file beside joint {joints[at].get('name')!r}"
+                    else:
+                        continue
+                    found.append((logging.WARNING, f"rig {name!r}: grab part {part!r} {why}; it is not grabbable."))
+        if unmet:
+            found.append((logging.WARNING, SceneRecords.unmet(SceneRecords.ARTICULATION, unmet) + "."))
         return found

@@ -1178,6 +1178,64 @@ class BakeBaseline:
             )
         return a == b
 
+    # ----------------------------------------------------- what a bake leaves out
+    @classmethod
+    def layouts(
+        cls,
+        meshes: Iterable[Tuple[str, Optional[str], Iterable[str]]],
+        uv_set: str,
+        logger: Any,
+    ) -> Tuple[Dict[str, str], List[str]]:
+        """``({object: the UV set its map bakes through}, [objects with none])``.
+
+        An object bakes through its own lightmap UV set, or through *uv_set*
+        where its mesh has one of that name. One with neither gets no map:
+        its texture UVs overlap and tile, and no reader looks for a lightmap
+        there. A baker leaves it out of what it bakes, never out of the
+        render: it still lights and shadows the rest.
+
+        Parameters:
+            meshes: ``(object, the lightmap UV set found on it or None, the
+                names of its mesh's UV sets)`` for each object asked for.
+            uv_set: The set the bake was asked for.
+            logger: Names the objects with none at warning, with why and what
+                to do.
+        """
+        found: Dict[str, str] = {}
+        without: List[str] = []
+        for obj, own, sets in meshes:
+            if own or uv_set in sets:
+                found[obj] = own or uv_set
+            else:
+                without.append(obj)
+        if without:
+            logger.warning(
+                "%d object(s) have no lightmap UVs (their unwrap failed, or the "
+                "bake was told to make none) and get no map; they still light "
+                "the rest. Give each a UV set named %r to bake it, or add it to "
+                "the Exclude set: %s",
+                len(without),
+                uv_set,
+                cls._listed(without),
+            )
+        return found, without
+
+    @classmethod
+    def unbaked_note(cls, objects: Sequence[str]) -> str:
+        """The sentence for what a bake was asked for and gave no map."""
+        return (
+            f"{len(objects)} object(s) were not baked (canceled, failed, or "
+            "without lightmap UVs); they keep the lightmap they had: "
+            f"{cls._listed(objects)}"
+        )
+
+    @staticmethod
+    def _listed(objects: Iterable[str]) -> str:
+        """*objects* on one line, each by its own name."""
+        from pythontk.str_utils._str_utils import StrUtils
+
+        return StrUtils.listed((StaleReport.leaf(o) for o in objects), limit=8)
+
     # ------------------------------------------------------------------- cell
     @classmethod
     def cell_fits(

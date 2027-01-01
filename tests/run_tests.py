@@ -261,9 +261,9 @@ Test Directory: {self.test_dir}
         log_dir = self.test_dir / "logs"
         log_dir.mkdir(exist_ok=True)
 
-        # Create filename from timestamp
+        # Its process in the name: two runs may start in the same second.
         safe_timestamp = timestamp.replace(":", "-").replace(" ", "_")
-        log_file = log_dir / f"test_results_{safe_timestamp}.log"
+        log_file = log_dir / f"test_results_{safe_timestamp}_{os.getpid()}.log"
 
         with open(log_file, "w", encoding="utf-8") as f:
             f.write(self.log_buffer.getvalue())

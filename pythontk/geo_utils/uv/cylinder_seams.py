@@ -58,6 +58,8 @@ from typing import Dict, Iterable, List, Optional, Sequence, Set, Tuple
 
 import numpy as np
 
+from pythontk.iter_utils._iter_utils import IterUtils
+
 Vec = Tuple[float, float, float]
 
 #: Default taper tolerance (degrees): a band whose lengthwise edges tilt from
@@ -489,24 +491,11 @@ class CylinderSeams:
             self.bands_at_ring[r2].append(bi)
 
         # Cap regions: connected non-quad faces.
-        self.caps, self.cap_of_face = [], {}
-        seen: Set[int] = set()
-        for f0 in (fi for fi, f in enumerate(self.faces) if len(f) != 4):
-            if f0 in seen:
-                continue
-            comp, stack = [], [f0]
-            seen.add(f0)
-            while stack:
-                fi = stack.pop()
-                comp.append(fi)
-                for e in self.face_edges[fi]:
-                    for g in self.edge_faces[e]:
-                        if g not in seen and len(self.faces[g]) != 4:
-                            seen.add(g)
-                            stack.append(g)
-            for fi in comp:
-                self.cap_of_face[fi] = len(self.caps)
-            self.caps.append(comp)
+        self.caps = IterUtils.group_by_shared(
+            [fi for fi, f in enumerate(self.faces) if len(f) != 4],
+            lambda fi: self.face_edges[fi],
+        )
+        self.cap_of_face = {fi: ci for ci, cap in enumerate(self.caps) for fi in cap}
         self.caps_at_ring = defaultdict(set)
         for ci, cap in enumerate(self.caps):
             for fi in cap:
@@ -714,29 +703,16 @@ class CylinderSeams:
         open each run with one lengthwise column (added to ``self.cuts``); a
         run closed along its length (a torus) also gets one crossing ring."""
         band_keys, band_kind = self.band_keys, self.band_kind
-        parent = list(range(len(band_keys)))
-
-        def find(x: int) -> int:
-            while parent[x] != x:
-                parent[x] = parent[parent[x]]
-                x = parent[x]
-            return x
 
         # A run is a set of strip bands (walls / cones) connected through
         # uncut rings.
-        for ri, bis in self.bands_at_ring.items():
-            if self._ring_cut(ri):
-                continue
-            strips = [b for b in bis if band_kind[b] in (WALL, CONE)]
-            for b in strips[1:]:
-                ra, rb = find(strips[0]), find(b)
-                if ra != rb:
-                    parent[ra] = rb
-        runs: Dict[int, List[int]] = defaultdict(list)
-        for bi in range(len(band_keys)):
-            if band_kind[bi] in (WALL, CONE):
-                runs[find(bi)].append(bi)
-        self.runs = [sorted(r) for r in sorted(runs.values(), key=min)]
+        strips = [b for b, kind in enumerate(band_kind) if kind in (WALL, CONE)]
+        links = (
+            [b for b in bis if band_kind[b] in (WALL, CONE)]
+            for ri, bis in self.bands_at_ring.items()
+            if not self._ring_cut(ri)
+        )
+        self.runs = IterUtils.group_linked(strips, links)
 
         length_edges = {e for e, c in self.edge_class.items() if c == LENGTH}
         columns = self._chains(length_edges)
@@ -826,24 +802,11 @@ class CylinderSeams:
         so the caller assigns each face-vertex's UV id from this table.
         """
         cuts = self.cuts
-        n_faces = len(self.faces)
         # UV shells: faces joined across uncut interior edges.
-        parent = list(range(n_faces))
-
-        def find(x: int) -> int:
-            while parent[x] != x:
-                parent[x] = parent[parent[x]]
-                x = parent[x]
-            return x
-
-        for e, fs in self.edge_faces.items():
-            if len(fs) == 2 and e not in cuts:
-                a, b = find(fs[0]), find(fs[1])
-                if a != b:
-                    parent[a] = b
-        shells: Dict[int, List[int]] = defaultdict(list)
-        for f in range(n_faces):
-            shells[find(f)].append(f)
+        shells = IterUtils.group_linked(
+            range(len(self.faces)),
+            (fs for e, fs in self.edge_faces.items() if len(fs) == 2 and e not in cuts),
+        )
 
         out: Dict[int, List[Tuple[float, float]]] = {}
         done: Set[int] = set()
@@ -852,7 +815,7 @@ class CylinderSeams:
             if strip:
                 out.update(strip)
                 done.update(strip)
-        for faces in shells.values():
+        for faces in shells:
             rest = [f for f in faces if f not in done]
             if rest:
                 # Band / cap shells wrap an axis: unroll their profile radially.
@@ -862,7 +825,7 @@ class CylinderSeams:
                 )
                 out.update(self._project_planar(rest, polar=polar))
         # Positive winding, then scale each shell into a unit box (aspect kept).
-        for faces in shells.values():
+        for faces in shells:
             signed = 0.0
             for f in faces:
                 uvs = out[f]

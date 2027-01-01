@@ -19,6 +19,11 @@ in and put a probe where it could not see the room in each of the others:
   two-thirds cabinet interior, lent dark to every reflection (2026-10-15).
 * **Against something.** A surface a few centimeters from the camera fills
   half the panorama, and every reflection the probe lends shows it.
+* **Hemmed in.** Eye level over what moves can be the gap over the cabinet it
+  lives in, the wall behind and an air duct on each side: no one of them within
+  30 cm, and together most of what every reflection showed (2026-12-25).
+* **Outside.** A nudge off the duct in front went through the wall behind: the
+  probe photographed the wall's back, black (2026-12-25).
 * **Too high.** Half a room's height is eye level in a room and five meters up
   in a hall; with no ceiling (outdoors) it was half the tallest building's.
 * **All or nothing.** One open side (a courtyard, a ground with no walls)
@@ -42,7 +47,9 @@ rays:
    else -- an open scene -- the baked objects that are not its ground.
 4. **At eye level**: half the room's height, at most
    :attr:`ProbePlacement.MAX_HEIGHT_M` above its floor.
-5. **Clear of every surface** by :attr:`ProbePlacement.CLEARANCE_M`.
+5. **Clear of every surface** by :attr:`ProbePlacement.CLEARANCE_M`, and out of
+   a gap several of them make (:attr:`ProbePlacement.HEMMED_SHARE`): never
+   through a surface, and never out of the room.
 
 **A host supplies the scene** through two short adapters, injected, never by
 subclassing: a :class:`ProbeHost` (its node names, rays, bounds, lights,
@@ -408,6 +415,18 @@ class ProbePlacement:
     #: Below this median distance to what surrounds it, a point that sees no
     #: light is in a cavity (a vehicle's cabin, a cupboard), not a room.
     CAVITY_M: float = 1.0
+    #: The most of a probe's view (a share of :attr:`_AROUND`'s rays) that what
+    #: stands within :attr:`CAVITY_M` of it may fill beside its nearest surface:
+    #: past it the point is hemmed in, though nothing is within
+    #: :attr:`CLEARANCE_M`. The nearest surface is not counted: one wall, or the
+    #: car roof it hovers over, fills a third of the view alone from half a meter.
+    HEMMED_SHARE: float = 0.2
+    #: How far off the nearest surface's plane a hit is still that surface (a car
+    #: roof curves, a wall has a skirting board).
+    SAME_SURFACE_M: float = 0.15
+    #: The farthest a hemmed-in probe walks to stand clear: from there on what
+    #: it was placed over is no longer what its reflections are seen from.
+    WALK_M: float = 3.0
     #: How far an open face is pushed: read as distant, while the closed
     #: faces still project.
     OPEN_FAR_M: float = 1000.0
@@ -452,6 +471,9 @@ class ProbePlacement:
         self.host: ProbeHost = host
         self._extents: Dict[Any, Box] = {}
         self._lights: Optional[Tuple[List[Tuple[Vec, Optional[Any]]], bool]] = None
+        #: The walls no step crosses (:meth:`_indoors`): the room's own, once
+        #: it is measured (:meth:`place`).
+        self._walls: List[List[Optional[float]]] = [[None] * 3, [None] * 3]
         #: The host's internal linear unit in meters, and its up axis.
         self.INTERNAL_M: float = float(host.internal_m)
         self.up: int = int(host.up)
@@ -481,7 +503,7 @@ class ProbePlacement:
         # The room first, measured from open air near the bake's middle. What
         # was corrected on the way there describes no probe: not reported.
         seed = self._settle(self._centre(self.span), [])
-        room = self.room(seed)
+        room = self._walls = self.room(seed)
         reach = self._reach(room)
         inside = [
             node
@@ -510,7 +532,7 @@ class ProbePlacement:
         # What stands there (the car the probe hovers over, a column at the
         # room's middle) is stepped out of and kept clear of.
         notes: List[str] = []
-        position = self._settle(point, notes)
+        position = self._walk_out(self._settle(point, notes), self._centre(reach), notes)
         box, open_faces = self._box(self.room(position), position)
         return ProbeSite(
             position=self._to_scene(position),
@@ -746,7 +768,7 @@ class ProbePlacement:
                     continue
                 out = list(p)
                 out[axis] = edge
-                if not self._look(out).trapped:
+                if self._indoors(out) and not self._look(out).trapped:
                     ways.append((length, out))
         if not ways:
             return None
@@ -771,12 +793,16 @@ class ProbePlacement:
                 d[axis] = sign
                 start, travelled = list(p), 0.0
                 # Two hops: a skin with a lining (a car door) is two surfaces.
+                out = False
                 for _hop in range(2):
                     hit = self.rays.cast(start, d)
                     step = (hit.distance if hit else 0.0) + clear
+                    entered, out = self._crossed(start, d, step, out)
                     start = [a + b * step for a, b in zip(start, d)]
                     travelled += step
                     if best is not None and travelled >= best[0]:
+                        break
+                    if entered or not self._indoors(start):
                         break
                     if not self._look(start).trapped:
                         best = (travelled, start)
@@ -786,6 +812,27 @@ class ProbePlacement:
             if best is not None:
                 return self._stand_off(best[1], p)
         return None
+
+    def _crossed(
+        self, start: Sequence[float], d: Sequence[float], length: float, out: bool
+    ) -> Tuple[bool, bool]:
+        """``(entered, out)`` of a way of *length* along *d*, *out* saying whether
+        it had left its solid before: whether it goes on into another one once out
+        of the first (through a wall behind a cabinet, however the room stands to
+        the axes), and whether it is out at its end. A door's skin and lining are
+        met the other way round, in and then out."""
+        at, left = list(start), length
+        while left > self._cm:
+            hit = self.rays.cast(at, d, far=left)
+            if hit is None:
+                break
+            if sum(a * b for a, b in zip(d, hit.normal)) > 0:
+                out = True
+            elif out:
+                return True, False
+            step = hit.distance + self._cm * 0.1
+            at, left = [a + b * step for a, b in zip(at, d)], left - step
+        return False, out
 
     def _stand_off(self, point: List[float], inside: Sequence[float]) -> List[float]:
         """*point*, just out of a solid, stepped on away from it while the
@@ -813,7 +860,9 @@ class ProbePlacement:
 
     def _clear(self, p: Sequence[float], notes: List[str]) -> List[float]:
         """*p* nudged away from any surface nearer than :attr:`CLEARANCE_M` --
-        from the nearest, a few times -- or the clearest point on the way."""
+        from the nearest, a few times -- or the clearest point on the way.
+
+        Never through what is on the other side: in a gap, to its middle."""
         clear = self.CLEARANCE_M / self.INTERNAL_M
         start = list(p)
         look = self._look(start)
@@ -824,6 +873,14 @@ class ProbePlacement:
         point = start
         for _step in range(6):
             shift = (clear - look.nearest) * 1.05
+            # From just off the point: on a surface, it is not its own far side.
+            off = [a + b * self._cm for a, b in zip(point, look.away)]
+            across = self.rays.cast(off, look.away, far=shift + clear)
+            if across is not None:
+                gap = across.distance + self._cm
+                shift = min(shift, (gap - look.nearest) / 2.0)
+                if shift < self._cm:
+                    break
             point = [a + b * shift for a, b in zip(point, look.away)]
             look = self._look(point)
             if look.trapped:
@@ -837,6 +894,74 @@ class ProbePlacement:
                 f"moved clear of {self._leaf(near)} "
                 f"({min(best_reach, clear) * self.INTERNAL_M:.2f} m off it)"
             )
+        return best
+
+    def _indoors(self, p: Sequence[float]) -> bool:
+        """Whether *p* is on the room's side of every wall it was measured to have."""
+        low, high = self._walls
+        return all(
+            (low[a] is None or p[a] >= low[a]) and (high[a] is None or p[a] <= high[a])
+            for a in range(3)
+        )
+
+    def _hemmed(self, p: Sequence[float]) -> bool:
+        """Whether what stands within :attr:`CAVITY_M` of *p*, its nearest surface
+        aside, fills more than :attr:`HEMMED_SHARE` of its view."""
+        far = self.CAVITY_M / self.INTERNAL_M
+        hits = [(d, self.rays.cast(p, d, far=far)) for d in self._AROUND]
+        hits = [(d, h) for d, h in hits if h is not None]
+        if not hits:
+            return False
+        d, first = min(hits, key=lambda met: met[1].distance)
+        normal = first.normal
+
+        def off(d, h):  # how far along the nearest surface's normal the hit lies
+            return h.distance * sum(a * b for a, b in zip(d, normal))
+
+        flat, plane = self.SAME_SURFACE_M / self.INTERNAL_M, off(d, first)
+        beside = sum(abs(off(d, h) - plane) > flat for d, h in hits)
+        return beside > self.HEMMED_SHARE * len(self._AROUND)
+
+    def _walk_out(
+        self, p: List[float], middle: Sequence[float], notes: List[str]
+    ) -> List[float]:
+        """*p*, hemmed in (:meth:`_hemmed`), walked out at its own height to where
+        it is not: toward the room's *middle* or along one of the floor's axes,
+        whichever is shortest, never through a surface. *p* itself when no way
+        leads out within :attr:`WALK_M` (a room too small to stand clear in)."""
+        if not self._hemmed(p):
+            return p
+        clear = self.CLEARANCE_M / self.INTERNAL_M
+        inward = [0.0, 0.0, 0.0]
+        for a in self.flat:
+            inward[a] = middle[a] - p[a]
+        length = math.sqrt(sum(c * c for c in inward))
+        ways = [[c / length for c in inward]] if length > self._cm else []
+        for axis in self.flat:
+            for sign in (1.0, -1.0):
+                ways.append([sign if a == axis else 0.0 for a in range(3)])
+        most = int(self.WALK_M / self.CLEARANCE_M + 0.5)
+        best = None
+        for d in ways:
+            point = p
+            for step in range(1, most + 1):
+                if self.rays.cast(point, d, far=2.0 * clear) is not None:
+                    break
+                point = [a + b * clear for a, b in zip(point, d)]
+                if not self._indoors(point):
+                    break
+                look = self._look(point)
+                if look.trapped:
+                    break
+                if look.nearest >= clear and not self._hemmed(point):
+                    best, most = point, step - 1  # a later way must be shorter
+                    break
+        if best is None:
+            return p
+        notes.append(
+            f"was hemmed in by {self._leaf(self._look(p).near)} and what else stands "
+            f"around it; walked {math.dist(p, best) * self.INTERNAL_M:.1f} m out"
+        )
         return best
 
     def _light_points(self) -> Tuple[List[Tuple[Vec, Optional[Any]]], bool]:

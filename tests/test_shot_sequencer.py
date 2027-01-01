@@ -12,17 +12,30 @@ The second half drives a recording subclass to pin the hook contract: which
 scene hooks each operation reaches, in which order, with which arguments.
 """
 
+import copy
+import inspect
+import itertools
+import math
 import os
+import random
 import shutil
 import sys
 import tempfile
 import unittest
+from typing import NamedTuple
 
 _PKG_PARENT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if _PKG_PARENT not in sys.path:
     sys.path.insert(0, _PKG_PARENT)
 
-from pythontk import SceneRecords, ShotPlanner, ShotSequencer, ShotStore  # noqa: E402
+from pythontk import (  # noqa: E402
+    SceneRecords,
+    ShotBoundaryConflict,
+    ShotPlanner,
+    ShotSequencer,
+    ShotStore,
+)
+from pythontk.core_utils.engines.shots.shot_apply import ShotApply  # noqa: E402
 
 
 class _SequencerTest(unittest.TestCase):
@@ -524,8 +537,8 @@ class TestPureQueries(_SequencerTest):
             live = {"lid_highlight"}
             followed = []
 
-            def _curve_exists(self, curve):
-                return curve in self.live
+            def _curve_for_key(self, key):
+                return key if key in self.live else None
 
             def _follow_unresolved_claims(self, curves):
                 self.followed.append(sorted(curves))
@@ -606,17 +619,10 @@ class _Recording(ShotSequencer):
         self.calls.append(("apply_plan", retime_gaps))
         super()._apply_plan(plan, retime_gaps)
 
-    def _reconcile_boundaries(self, plan):
-        self.calls.append(("reconcile_boundaries",))
-        return lambda: self.calls.append(("finish",))
-
     def _move_content_keys(
         self, objects, lo, hi, delta, lo_open=False, hi_closed=False
     ):
         self.calls.append(("move_content", list(objects), lo, hi, delta))
-
-    def _shift_audio(self, old_start, old_end, delta):
-        self.calls.append(("shift_audio", old_start, old_end, delta))
 
     def _keyed_transform_times(self):
         return {"stray": [1.0]}
@@ -627,6 +633,10 @@ class _Recording(ShotSequencer):
     def move_attribute_keys(self, obj, attr, delta, times=None, window=None):
         self.calls.append(("move_attr", obj, attr, delta, window))
         return 0
+
+    def copy_attribute_keys(self, obj, attr, delta, times=None, window=None, sent=None):
+        self.calls.append(("copy_attr", obj, attr, delta, window))
+        return 1
 
     def collect_object_segments(self, shot_id, **kwargs):
         return list(self.segments.get(shot_id, []))
@@ -656,6 +666,10 @@ class _Recording(ShotSequencer):
     def _apply_gap_holds(self, seams):
         self.calls.append(("hold", seams))
         return 0
+
+    def _reconcile_boundary_keys(self, bounds=None, follow=True):
+        """Every claim stands: there are no keys here to look one up among."""
+        return 0, 0
 
 
 class _ContentScene(_Recording):
@@ -724,29 +738,2383 @@ class TestRemovingRoomStopsAtTheContent(_SequencerTest):
         self.assertEqual(self.seq.content_end(self.sid("B")), 28)
 
     def test_a_head_removal_leaves_the_keyed_gap_before_it(self):
-        """Bug: the removal slides the shot back and then puts its start back,
-        and the slide read that as closing the gap before it: A [1, 10]'s
-        keys in the gap [10, 15] were retimed into one frame, and the gap was
-        five frames again once the start went back.  The slide still stops a
-        frame short of A (the closing rule); B's start stays."""
+        """B's start stays, so the gap before it is not closing: A [1, 10]'s
+        keys in the gap [10, 15] are neither retimed nor in the way.
+        Changed: 2026-12-23 -- the removal was a slide, held a frame short of
+        A, and took back 4 of the 10 frames."""
         self.content("B", (25, 30), (25, 30))
         self.seq.gaps_keyed = True
         self.assertEqual(
-            self.seq.add_shot_space(self.sid("B"), -10, edge="leading"), (0.0, -4.0)
+            self.seq.add_shot_space(self.sid("B"), -10, edge="leading"), (0.0, -10.0)
         )
-        self.assertBounds(("A", 1, 10), ("B", 15, 26), ("C", 31, 46))
+        self.assertBounds(("A", 1, 10), ("B", 15, 20), ("C", 25, 40))
         self.assertNotIn("retime_gaps", [c[0] for c in self.seq.calls])
 
-    @unittest.expectedFailure  # BACKLOG 2026-12-03: the head slide is clamped at A
     def test_a_flush_shot_reclaims_its_head_room(self):
-        """B's start never moves, yet the slide behind the removal stops at
-        the shot before: flush on A, B reclaims none of its ten frames."""
+        """Bug: B's start never moves, yet the slide behind the removal
+        stopped at the shot before: flush on A, B reclaimed none of its ten
+        frames."""
         self.seq.set_shot_edge(self.sid("A"), new_end=15)  # A [1, 15], flush
         self.content("B", (25, 30), (25, 30))
         self.assertEqual(
             self.seq.add_shot_space(self.sid("B"), -10, edge="leading"), (0.0, -10.0)
         )
         self.assertBounds(("A", 1, 15), ("B", 15, 20), ("C", 25, 40))
+
+    def test_both_ends_give_back_their_own_room(self):
+        """Five frames at the head, two at the tail, each edge's own."""
+        self.content("B", (20, 28), (20, 28))
+        self.assertEqual(
+            self.seq.add_shot_space(self.sid("B"), -10, edge="both"), (0.0, -7.0)
+        )
+        self.assertBounds(("A", 1, 10), ("B", 15, 23), ("C", 28, 43))
+
+
+class _Curve(NamedTuple):
+    """One object's curve as the hooks take it."""
+
+    keys: dict  # {frame: value}: the scene's own, so a write lands in it
+    wave: float
+
+
+class _Held(float):
+    """The value of a key its curve holds up to the next."""
+
+
+class _KeyedScene(ShotSequencer):
+    """A scene in memory: one curve per object (``{object: {frame: value}}``),
+    linear between its keys (held, for one of ``stepped``; bulging by its height
+    in ``waves``) and held outside them, moved by the real plans.
+
+    It fills the hooks that read and write keys and no other, so every rule
+    about them is the sequencer's own."""
+
+    TOL = 1e-3
+
+    def __init__(self, *a, **kw):
+        self.curves = {}
+        self.stepped = ()
+        self.waves = {}
+        super().__init__(*a, **kw)
+
+    def play(self, obj, t):
+        curve = self.curves[obj]
+        times = sorted(curve)
+        a = max((k for k in times if k <= t), default=times[0])
+        b = min((k for k in times if k >= t), default=times[-1])
+        if b <= a:  # on a key, or past either end
+            return float(curve[b if t < times[0] else a])
+        if obj in self.stepped or isinstance(curve[a], _Held):
+            return float(curve[a])
+        u = (t - a) / (b - a)
+        wave = self.waves.get(obj, 0.0) * 4 * u * (1 - u)
+        return curve[a] + (curve[b] - curve[a]) * u + wave
+
+    def rests(self, obj, t):
+        """A hold, or two keys on one level."""
+        curve = self.curves[obj]
+        sides = [k for k in curve if k < t], [k for k in curve if k > t]
+        level = all(sides) and curve[max(sides[0])] == curve[min(sides[1])]
+        return level or self.holds(obj, t)
+
+    def holds(self, obj, t):
+        before = [k for k in self.curves[obj] if k < t]
+        return bool(before) and isinstance(self.curves[obj][max(before)], _Held)
+
+    def _scene_available(self):
+        return True
+
+    def _keyed_transform_times(self):
+        return {obj: sorted(curve) for obj, curve in self.curves.items() if curve}
+
+    def _curve_for_key(self, key):
+        if key not in self.curves:
+            return None
+        return _Curve(self.curves[key], self.waves.get(key, 0.0))
+
+    def _keyed_curves(self, objects):
+        return [(o, c) for o in objects if (c := self._curve_for_key(o)) and c.keys]
+
+    def _object_curves(self, obj, attr=None):
+        return self._keyed_curves([obj])
+
+    _content_curves = _object_curves
+
+    def _object_key_times(self, obj, window=None):
+        return [t for _k, c in self._object_curves(obj) for t in self._key_times(c, window)]
+
+    @staticmethod
+    def _key_times(curve, window=None):
+        lo, hi = window or (-math.inf, math.inf)
+        return [t for t in sorted(curve.keys) if lo <= t <= hi]
+
+    @classmethod
+    def _key_values(cls, curve, lo, hi):
+        return [curve.keys[t] for t in cls._key_times(curve, (lo, hi))]
+
+    @classmethod
+    def _key_shapes(cls, curve, lo, hi):
+        half = "set" if curve.wave else "level"
+        return [(not curve.wave, half, half) for _t in cls._key_times(curve, (lo, hi))]
+
+    @staticmethod
+    def _holds_past(curve, last):
+        return True
+
+    @classmethod
+    def _curve_moves_in(cls, curve, lo, hi):
+        return len(set(cls._key_values(curve, lo, hi))) > 1
+
+    @classmethod
+    def _cut_keys(cls, curve, lo, hi):
+        gone = cls._key_times(curve, (lo, hi))
+        for t in gone:
+            del curve.keys[t]
+        return bool(gone)
+
+    @classmethod
+    def _commit_curve_move(
+        cls, curve, times, delta, eps=1e-3, ledger=None, ledger_key=None
+    ):
+        found = [cls._key_time_at(curve, t, eps) for t in times]
+        run = {t + delta: curve.keys.pop(t) for t in found}
+        for t in run:  # one that lands on a key replaces it
+            if cls._cut_keys(curve, t - eps, t + eps) and ledger is not None:
+                ledger.release(ledger_key, t)
+        curve.keys.update(run)
+        if ledger is not None:
+            ledger.remap(ledger_key, [(t, t + delta) for t in found])
+        return True
+
+    @classmethod
+    def recreate_curve_keys(cls, curve, pairs, eps=1e-3, ledger=None, ledger_key=None):
+        run = {new: curve.keys.pop(old) for old, new in pairs}
+        curve.keys.update(run)
+        ledger.remap(ledger_key, pairs)
+        return True
+
+    def _retime_closing_gaps(self, retimes):
+        done = 0
+        for gap in retimes:
+            for key, curve in self._keyed_curves(self._content_objects()):
+                times = [t for t in self._key_times(curve) if gap.lo < t < gap.hi]
+                pairs = [(t, gap.lo + (t - gap.lo) * gap.scale) for t in times]
+                self.recreate_curve_keys(curve, pairs, ledger=self.ledger, ledger_key=key)
+                done += bool(pairs)
+        return done
+
+    def _copy_keys(self, key, curve, times, delta):
+        run = {t + delta: curve.keys[t] for t in times}
+        self._cut_keys(curve, min(run) - self.TOL, max(run) + self.TOL)
+        curve.keys.update(run)
+        return len(run)
+
+    def _insert_pins(self, wanted):
+        done = []
+        for key, curve, frames in wanted:
+            for t in frames:
+                keyed = sorted(curve.keys)
+                if t in keyed or not keyed[0] < t < keyed[-1]:
+                    continue
+                after = next(k for k in keyed if k > t)
+                if self.play(key, t) != curve.keys[after] or curve.wave:
+                    curve.keys[t] = self.play(key, t)
+                    done.append((key, t))
+        return done, 0
+
+    @classmethod
+    def _key_held_pose(cls, curve, frame, edge, times):
+        curve.keys[frame] = curve.keys[max((t for t in times if t < frame), default=times[0])]
+        return True
+
+    def _curves_keyed_in(self, objects, window):
+        return [
+            (obj, times, lambda t, o=obj: self.play(o, t))
+            for obj in objects
+            if (times := self._animator_times_in(obj, None, window))
+        ]
+
+    def _motion_segments(self, nodes, shot, ignore, motion_rate, ignore_holds):
+        """Each run between two keys that changes value, cut to the shot (the
+        hosts' ``SegmentKeys``): a held one from its first key too, unless
+        that key is outside."""
+        out = []
+        for obj in nodes:
+            curve = self.curves[obj]
+            keyed = sorted(curve)
+            for a, b in zip(keyed, keyed[1:]):
+                if curve[a] == curve[b] or b < shot.start or a > shot.end:
+                    continue
+                if obj in self.stepped and a < shot.start:
+                    a = b
+                start, end = max(a, shot.start), min(b, shot.end)
+                out.append({"obj": obj, "start": start, "end": end})
+        return out
+
+    def _plays(self, curve, frames):
+        obj = next(o for o, keys in self.curves.items() if keys is curve.keys)
+        return [self.play(obj, t) for t in frames]
+
+    def _pin_bound_poses(
+        self, objects, window, pins, attr=None, crossing=False, cut=False, moving=False
+    ):
+        lo, hi = window
+        for obj in objects:
+            times = sorted(self.curves[obj])
+            if moving and self._plays_one_pose(self._curve_for_key(obj), times):
+                continue
+            if not any(lo <= t <= hi for t in times) and not (
+                crossing and times[0] < lo and times[-1] > hi
+            ):
+                continue
+            for frame, shot_id, edge in pins:
+                if edge == "end" and self.rests(obj, frame) and not (cut or moving):
+                    continue  # it plays that pose without a key
+                if frame not in self.curves[obj]:
+                    self.curves[obj][frame] = self.play(obj, frame)
+                    self.ledger.record_key(obj, frame, shot_id, edge, stays=True)
+        return 0
+
+    def _apply_plan(self, plan, retime_gaps=False):
+        conflicts, _merges = self._pose_collisions(plan)
+        if conflicts:  # as the hosts' ``_reconcile_boundaries`` does
+            raise ShotBoundaryConflict(conflicts)
+
+        def move(objects, lo, hi, delta, over=False, lo_open=False, hi_closed=False):
+            lo += self.TOL if lo_open else -self.TOL
+            hi += self.TOL if hi_closed else -self.TOL
+            for obj in objects:
+                curve = self.curves[obj]
+                run = {t: curve.pop(t) for t in list(curve) if lo <= t <= hi}
+                curve.update({t + delta: v for t, v in run.items()})
+                self.ledger.remap(obj, [(t, t + delta) for t in run])
+
+        def shift(lo, hi, delta, lo_open=False):
+            for name, t in self.sounds.items():
+                if (lo < t if lo_open else lo <= t) and t < hi:
+                    self.sounds[name] = t + delta
+
+        ShotApply.apply(
+            plan,
+            self.store,
+            move_keys=move,
+            shift_audio=shift,
+            objects_for=lambda _sid: list(self.curves),
+        )
+
+    sounds = {}  # {name: the frame it starts on}
+
+    def _audio_events(self):
+        return {name: [(t, None)] for name, t in self.sounds.items()}
+
+    def _move_audio_sequence(self, seq, delta):
+        self.sounds[seq["obj"]] += delta
+
+
+class _GapsHeldScene(_KeyedScene):
+    """Its gaps are held, as a host holds them."""
+
+    def _apply_gap_holds(self, seams):
+        for key, times in seams.items():
+            for t in times:
+                value = self.curves[key][t]
+                if not isinstance(value, _Held):
+                    self.ledger.record_step(key, t, "auto", "auto", value)
+                    self.curves[key][t] = _Held(value)
+        return 0
+
+    def _is_gap_hold(self, curve, t, claim):
+        return isinstance(curve.keys[t], _Held)
+
+    def _take_back_hold(self, curve, t, claim):
+        curve.keys[t] = float(curve.keys[t])
+
+
+class _LockedScene(_KeyedScene):
+    """Its keys neither move nor go."""
+
+    @staticmethod
+    def open_curves(curves):
+        return []
+
+    @classmethod
+    def _cut_keys(cls, curve, lo, hi):
+        return False
+
+    @classmethod
+    def _commit_curve_move(cls, curve, times, delta, **claims):
+        """Nothing moved, so no claim does."""
+        return False
+
+
+class TestARefusedDelete(_SequencerTest):
+    """A delete that would land the next shot on a pose that stays is refused
+    before it writes: A [0, 20], B [40, 60], C [80, 100], ``rig`` in all three
+    and ``cam`` in none.
+
+    Bug (2026-12-26): the ripple was refused after B's keys were cut, so B and
+    its keys were gone until an undo."""
+
+    SEQUENCER = _KeyedScene
+
+    def scene(self, sequencer=_KeyedScene, **curves):
+        self.seq = sequencer()
+        rig = {0.0: 0.0, 20.0: 1.0, 40.0: 3.0, 60.0: 4.0, 80.0: 9.0, 100.0: 2.0}
+        self.seq.curves = {"rig": rig, **curves}
+        for name, start, end in (("A", 0, 20), ("B", 40, 60), ("C", 80, 100)):
+            self.seq.define_shot(name, start, end, objects=["rig"])
+
+    def state(self):
+        seq = self.seq
+        return copy.deepcopy((seq.store.snapshot_bounds(), seq.curves, seq.ledger.to_dict()))
+
+    def assertRefused(self, label, **how):
+        was = self.state()
+        with self.assertRaises(ShotBoundaryConflict) as said:
+            self.seq.delete_shot(self.sid("B"), **how)
+        self.assertEqual(self.state(), was)
+        self.assertEqual({c[0] for c in said.exception.conflicts}, {label})
+
+    def test_a_key_the_shot_does_not_own_is_in_the_way(self):
+        self.scene(cam={40.0: 3.0, 80.0: 9.0})
+        self.assertRefused("cam")
+
+    def test_a_pose_the_next_shot_only_holds_meets_it_too(self):
+        """C plays ``cam``'s last 9, and the delete keys that on C's start."""
+        self.scene(cam={30.0: 0.0, 40.0: 3.0, 60.0: 9.0})
+        self.assertRefused("cam")
+
+    def test_a_curve_that_keeps_its_keys_is_known_before_the_cut(self):
+        self.scene(_LockedScene)
+        self.assertRefused("rig")
+
+    def test_a_delete_that_keeps_the_keys_cuts_no_sample_of_its_own(self):
+        self.scene(cam={10.0: 5.0, 40.0: 5.0, 60.0: 5.0})
+        self.seq.ledger.record_key("cam", 40.0, self.sid("B"), "start")
+        self.assertRefused("rig", delete_contents=False)
+
+    def test_the_shots_own_empty_sample_is_in_no_ones_way(self):
+        self.scene(cam={10.0: 5.0, 40.0: 5.0, 60.0: 5.0, 80.0: 9.0})
+        self.seq.ledger.record_key("cam", 40.0, self.sid("B"), "start")
+        self.seq.delete_shot(self.sid("B"))
+        self.assertBounds(("A", 0, 20), ("C", 40, 60))
+        self.assertEqual(self.seq.curves["cam"][40.0], 9.0)
+
+    def test_the_plan_leaves_the_shots_in_their_order(self):
+        self.scene()
+        ids = [s.shot_id for s in self.seq.store.shots]
+        shots = self.seq.sorted_shots()
+        self.seq._plan_delete(shots[1], shots[2], True)
+        self.assertEqual([s.shot_id for s in self.seq.store.shots], ids)
+
+
+class _HeldScene(_KeyedScene):
+    """One object's keys are on a layer the DCC keeps as it is (``held``)."""
+
+    held = ""
+
+    def _half_held(self, lo, hi, obj=None, attr=None):
+        there = self.held and obj in (None, self.held)
+        keyed = there and any(lo <= t <= hi for t in self.curves[self.held])
+        return f"Nothing was changed: {self.held} is locked" if keyed else ""
+
+    def _insert_pins(self, wanted):
+        return super()._insert_pins([w for w in wanted if w[0] != self.held])
+
+    def _pin_bound_poses(self, objects, *args, **kwargs):
+        return super()._pin_bound_poses(
+            [o for o in objects if o != self.held], *args, **kwargs
+        )
+
+    def scale_shot_keys(self, old_start, old_end, new_start, new_end):
+        for obj in self.curves:
+            self.scale_object_keys(obj, old_start, old_end, new_start, new_end)
+
+    def scale_object_keys(self, obj, old_start, old_end, new_start, new_end):
+        ratio = (new_end - new_start) / ((old_end - old_start) or 1.0)
+        keys = self.curves[obj]
+        run = {t: keys.pop(t) for t in list(keys) if old_start <= t <= old_end}
+        keys.update({new_start + (t - old_start) * ratio: v for t, v in run.items()})
+
+
+class TestAnEditIsWholeOrNotAtAll(_SequencerTest):
+    """Every public edit, over a scene where some keys must stay: it leaves the
+    scene as it was and says why, or needs none of those keys.
+
+    Bug (2026-12-26, twice): the question was asked edit by edit. A split with a
+    gap, a clip dragged past its shot, a slide, a Move to Shot refused after they
+    had written, saying nothing was changed.
+
+    The edits are the class's public methods, called with values drawn by the
+    name of each parameter: a new one is walked with no line added here."""
+
+    ROUNDS = 40
+    SHOTS = (("A", 0.0, 20.0), ("B", 25.0, 45.0), ("C", 50.0, 70.0))
+    HELD = {
+        "in every shot": (0, 12, 22, 32, 45, 47, 60, 75),
+        "in the first": (2, 12),
+        "in the middle one": (32, 40),
+        "in the last": (55, 65),
+        "in a gap": (21, 23),
+        "past the end": (80, 90),
+    }
+
+    def scene(self, times, held=""):
+        self.seq = seq = _HeldScene()
+        seq.curves = {
+            "a": {float(t): float(t % 7) for t in range(0, 71, 5)},
+            "b": {float(t): t / 10 for t in times},
+        }
+        for name, start, end in self.SHOTS:
+            seq.define_shot(name, start, end, objects=["a", "b"])
+        seq.held = held
+        return seq
+
+    def state(self):
+        seq = self.seq
+        return copy.deepcopy((seq.store.snapshot_bounds(), seq.curves, seq.ledger.to_dict()))
+
+    def edits(self):
+        for name in dir(ShotSequencer):
+            method = inspect.getattr_static(ShotSequencer, name)
+            if inspect.isfunction(method) and not name.startswith("_"):
+                yield name, inspect.signature(method).parameters
+
+    def value(self, name, draw):
+        """One value a parameter called *name* takes, or ``None``: its default."""
+
+        def frame():
+            return float(draw.randint(-5, 80))
+
+        a, b, c = (self.sid(n) for n in "ABC")
+        if name.endswith(("shot_id", "source_id", "dest_id", "other_id")):
+            return draw.choice((a, b, c))
+        if name.endswith(("start", "end", "_time", "_frame")) or name in ("lo", "hi"):
+            return frame()
+        return {
+            "shot_ids": lambda: draw.choice(([a, b], [b, c], [a, b, c])),
+            "sequences": lambda: self.runs(draw),
+            "seq": lambda: self.runs(draw)[0],
+            "obj": lambda: draw.choice("ab"),
+            "obj_name": lambda: "a",
+            "name": lambda: "New",
+            "attr": lambda: draw.choice((None, "tx")),
+            "delta": lambda: float(draw.randint(-6, 6)),
+            "frames": lambda: float(draw.randint(-6, 6)),
+            "t": frame,
+            "edits": lambda: [("b", "b", [(frame(), 1.0, 0.5)])],
+            "key": lambda: "b",
+            "curve": lambda: "b",
+            "curves": lambda: ["a", "b"],
+            "duration": lambda: 10.0,
+            "gap": lambda: float(draw.randint(0, 8)),
+            "reach": lambda: draw.choice((None, 4.0)),
+            "window": lambda: draw.choice((None, (0.0, 20.0), (25.0, 45.0))),
+            "times": lambda: draw.choice((None, [10.0], [55.0, 60.0])),
+            "edge": lambda: draw.choice(("leading", "trailing", "both")),
+            "mode": lambda: draw.choice(("fit", "trim", "extend")),
+            "scope": lambda: draw.choice(("all", "start", "end", "start_end")),
+            "direction": lambda: draw.choice(("downstream", "upstream", None)),
+            "at_position": lambda: draw.choice((None, 1, 2, 4)),
+            "target_pos": lambda: draw.choice((1, 2, 3)),
+            "index": lambda: 1,
+            "bounds": lambda: {a: (0.0, 20.0)},
+            **dict.fromkeys(
+                ("scale", "push", "clamp", "ripple", "delete_contents", "close_gap"),
+                lambda: draw.random() < 0.5,
+            ),
+        }.get(name, lambda: None)()
+
+    def runs(self, draw):
+        lo, hi = draw.choice(((0.0, 20.0), (25.0, 45.0), (50.0, 70.0), (30.0, 35.0)))
+        objects = draw.choice(("a", "b", "ab"))
+        return [{"kind": "anim", "obj": o, "start": lo, "end": hi} for o in objects]
+
+    def call(self, name, parameters, seed):
+        """Run it: what it was given, and the refusal it raised."""
+        draw, given = random.Random(seed), {}
+        for p in list(parameters.values())[1:]:
+            value = self.value(p.name, draw) if p.kind is not p.VAR_KEYWORD else None
+            if value is not None:
+                given[p.name] = value
+            elif p.default is p.empty and p.kind is not p.VAR_KEYWORD and p.name != "attr":
+                self.fail(f"{name}: no value here for a parameter called {p.name!r}")
+        for lo, hi in (("old_start", "old_end"), ("new_start", "new_end"), ("start", "end")):
+            if lo in given and hi in given:
+                given[lo], given[hi] = sorted((given[lo], given[hi]))
+        if "attr" in parameters:
+            given.setdefault("attr", None)
+        if {"after_shot_id", "at_position"} <= set(given):
+            del given["at_position"]
+        try:
+            getattr(self.seq, name)(**given)
+        except ShotBoundaryConflict as said:
+            return given, said
+        except ValueError:
+            return given, None
+        return given, None
+
+    def test_no_public_edit_stops_half_way(self):
+        refused = {}
+        for where, times in self.HELD.items():
+            for name, parameters in self.edits():
+                for seed in range(self.ROUNDS):
+                    self.scene(times)
+                    was = self.state()
+                    _given, open_said = self.call(name, parameters, seed)
+                    moved = not was[1]["b"].items() <= self.seq.curves["b"].items()
+                    self.scene(times, held="b")
+                    was = self.state()
+                    given, said = self.call(name, parameters, seed)
+                    where_it_was = (where, name, given)
+                    if said is not None:
+                        self.assertEqual(self.state(), was, where_it_was)
+                        refused[name] = refused.get(name, 0) + 1
+                    elif open_said is None:
+                        self.assertFalse(moved, where_it_was)
+                        self.assertEqual(self.seq.curves["b"], was[1]["b"], where_it_was)
+        self.assertGreater(len(refused), 20, refused)
+
+
+class TestARefusedEditLeavesNothingHalfDone(_SequencerTest):
+    """Bug (2026-12-27): an edit that moves other shots had written its bounds,
+    or cut what it replaces, by the time their keys turned out to land on another
+    pose: the shots lay over each other, or the content was gone."""
+
+    def _scene(self, shots, curves):
+        self.seq = _KeyedScene(store=ShotStore())
+        self.seq.curves = {obj: dict(keys) for obj, keys in curves.items()}
+        for name, start, end, objects in shots:
+            self.seq.define_shot(name, start, end, objects=objects)
+
+    def _state(self):
+        return self.bounds(), {o: dict(c) for o, c in self.seq.curves.items()}
+
+    def test_a_shots_content_replaced_by_a_shorter_one(self):
+        """Another object plays on in the frames it would give up: its end stops there."""
+        a = {0: 0.0, 10: 5.0}
+        b = {20: 0.0, 40: 5.0}
+        other = {20: 0.0, 25: 0.0, 36: 7.0, 50: 2.0, 60: 0.0}
+        self._scene(
+            [("A", 0, 10, ["a"]), ("B", 20, 40, ["b"]), ("C", 50, 60, ["c"])],
+            {"a": a, "b": b, "c": other},
+        )
+        c, ids = self.seq.curves["c"], {s.name: s for s in self.seq.sorted_shots()}
+        self.seq.copy_shot_content(self.sid("A"), self.sid("B"))
+        self.assertEqual((ids["B"].start, ids["B"].end), (20, 36))
+        self.assertEqual([c[t] for t in (20, 25, 36)], [0.0, 0.0, 7.0])
+        opens = ids["C"].start
+        self.assertEqual((opens, c[opens], c[opens + 10]), (46, 2.0, 0.0))
+        self.assertEqual([self.seq.play("a", 20 + t) for t in (0, 10)], [0.0, 5.0])
+
+
+class _SplitScene(_KeyedScene):
+    """A seam pulled apart keeps its pose on both sides, and one closed on one
+    pose keeps one key, as the hosts' ``_reconcile_boundaries`` keeps them."""
+
+    def _reconcile_boundaries(self, plan, retimes=()):
+        conflicts, merges = self._pose_collisions(plan)
+        if conflicts:
+            raise ShotBoundaryConflict(conflicts)
+        for key, curve, t in self._merge_losers(merges):
+            self._cut_sample(curve, t, self.ledger, key, keep=1)
+        pins = self._pin_keyless_seams(self._opened_seams(plan))
+        shared = [
+            (key, curve, curve[boundary], shot, new_start)
+            for prev, shot, boundary, new_start in ShotPlanner.boundary_splits(self.store, plan)
+            for key, curve in self.curves.items()
+            if boundary in curve
+            and (max(curve) > boundary or self._parted(plan, prev, shot) and len(curve) > 1)
+        ]
+        for _key, curve, t in self._pins_landed_on(plan, pins):
+            self._cut_keys(curve, t, t)
+
+        def finish():
+            for key, curve, pose, shot, new_start in shared:
+                if new_start not in curve:  # as the hosts: what landed there stays
+                    curve[new_start] = pose
+                    self.ledger.record_key(key, new_start, shot, "start")
+
+        return finish
+
+    def _apply_plan(self, plan, retime_gaps=False):
+        finish = self._reconcile_boundaries(plan)
+        super()._apply_plan(plan, retime_gaps)
+        finish()
+
+    def scale_shot_keys(self, old_start, old_end, new_start, new_end):
+        by = (new_end - new_start) / (old_end - old_start)
+        for key, curve in self._keyed_curves(self._content_objects()):
+            times = self._key_times(curve, (old_start, old_end))
+            pairs = [(t, new_start + (t - old_start) * by) for t in times]
+            self.recreate_curve_keys(curve, pairs, ledger=self.ledger, ledger_key=key)
+
+
+class _KeptKeys(dict):
+    """The keys of a referenced curve: no write changes them."""
+
+    def _stays(self, *_a, **_k):
+        return None
+
+    __setitem__ = __delitem__ = update = setdefault = clear = _stays
+
+    def pop(self, t, *default):
+        return self.get(t, *default)
+
+
+class _ReferencedScene(_SplitScene):
+    """A curve of :class:`_KeptKeys` neither moves nor goes; the others do."""
+
+    @staticmethod
+    def open_curves(curves):
+        return [c for c in curves if not isinstance(c.keys, _KeptKeys)]
+
+
+class TestAnEditLeavesWhatOtherShotsPlay(_SequencerTest):
+    """An object on the timeline of several shots plays in each the poses it
+    played before the edit, whatever the edit moved beside it."""
+
+    SEQUENCER = _SplitScene
+
+    def scene(self, shots, **curves):
+        self.seq = self.SEQUENCER()
+        self.seq.curves = {
+            obj: {float(t): float(v) for t, v in keys.items()} for obj, keys in curves.items()
+        }
+        for name, (start, end) in shots.items():
+            self.seq.define_shot(name, start, end, objects=sorted(curves))
+
+    def plays(self, obj, name, frames=None):
+        """*obj*'s pose on each frame of shot *name* (its first *frames*)."""
+        shot = self.seq.shot_by_name(name)
+        n = int(shot.end - shot.start) + 1 if frames is None else frames
+        return [round(self.seq.play(obj, shot.start + i), 6) for i in range(n)]
+
+    def test_a_clip_that_grows_its_shot_over_a_touching_one(self):
+        """Bug (2026-12-26): the shot's new bound was written before the
+        neighbor rippled, so the seam they share was not seen as one: an object
+        with no key there played on at another speed in both shots."""
+        for moved, run, old, new in (("A", (5, 18), 5, 10), ("B", (25, 40), 25, 12)):
+            with self.subTest(grown=moved):
+                self.scene(
+                    {"A": (0, 20), "B": (20, 50)},
+                    clip={run[0]: 0, run[1]: 1},
+                    b={0: 0, 50: 5},
+                )
+                was = self.plays("b", "A"), self.plays("b", "B")
+                self.seq.move_object_in_shot(self.sid(moved), "clip", *run, new)
+                (a0, a1), (b0, b1) = [(s.start, s.end) for s in self.seq.sorted_shots()]
+                self.assertGreater((a1 - a0) + (b1 - b0), 50, "one of them grew")
+
+                def play(lo, n):
+                    return [round(self.seq.play("b", lo + i), 6) for i in range(n)]
+
+                self.assertEqual((play(a0, 21), play(b1 - 30, 31)), was)
+
+    BEFORE = {  # an edit that moves the first shot, A [10, 20], B [25, 45]: its new start
+        "slide right": (lambda s, a, b: s.slide_shot(a, 18), 18),
+        "slide alone": (lambda s, a, b: s.slide_shot(a, 13, direction=None), 13),
+        "slide left": (lambda s, a, b: s.slide_shot(a, 5), 5),
+        "slide left alone": (lambda s, a, b: s.slide_shot(a, 5, direction=None), 5),
+        "slide over all": (lambda s, a, b: s.slide_shot(a, -30, direction=None), -30),
+        "ripple": (lambda s, a, b: s.slide_shot(b, 18, direction="upstream"), 3),
+        "grow": (lambda s, a, b: s.resize_shot_bounds(b, 13, 45), -2),
+        "respace": (lambda s, a, b: s.respace(5, start_frame=4), 4),
+        "retime": (lambda s, a, b: s.resize_shot(b, 13, 45), -2),  # B is what it retimes
+        "retime in": (lambda s, a, b: s.resize_shot(b, 30, 45), 15),
+        "insert": (lambda s, a, b: s.insert_shot("N", 6, at_position=1, gap=2), 18),
+    }
+
+    def test_the_first_shot_leaves_what_stands_before_it(self):
+        """Bugs (2026-12-27, 2026-12-29): a curve that runs into the first shot from
+        a key before it, which stays, played on into the shot at another speed;
+        and a shot laid over such a key had it between its own, or the edit was
+        refused.  Those it is laid over give way, as a gap's keys do."""
+        curves = {
+            "into": {0: 0, 15: 3, 20: 3, 25: 3, 40: 5},
+            "over": {-20: 1, 0: 4, 7: 0, 8: 2, 10: 1, 20: 4, 25: 4, 45: 9},
+            "level": {0: 2, 15: 2, 20: 2, 25: 2, 40: 5},
+            "through": {-60: 0, 90: 15},
+        }
+        for by, (edit, start) in self.BEFORE.items():
+            with self.subTest(by=by):
+                self.scene({"A": (10, 20), "B": (25, 45)}, **curves)
+                held = "A" if "retime" in by else "AB"
+                was = {(o, n): self.plays(o, n) for o in curves for n in held}
+                edit(self.seq, self.sid("A"), self.sid("B"))
+                self.assertEqual(self.seq.shot_by_name("A").start, start)
+                for (obj, name), poses in was.items():
+                    self.assertEqual(self.plays(obj, name)[-len(poses) :], poses, (obj, name))
+                over = self.seq.curves["over"]
+                self.assertEqual([over[t] for t in sorted(over)][:4], [1, 4, 0, 2])
+                self.assertEqual(sorted(over)[4], start, "nothing before it is in it")
+                stay = {t for t in curves["over"] if t < min(start, 10)}
+                self.assertLessEqual(stay, set(over), "what it does not reach stays")
+                self.assertNotIn(start, self.seq.curves["level"])
+
+    def test_a_touching_shot_that_opens_later(self):
+        """Bug (2026-12-29): the shot before it came along by a way of its own, and
+        opened on another pose where a curve ran into it."""
+        for by, edit in {
+            "drag": lambda b: self.seq.resize_shot_bounds(b, 35, 60),
+            "trim": lambda b: self.seq.trim_shot_to_content(b, "leading"),
+            "retime": lambda b: self.seq.resize_shot(b, 35, 60),
+        }.items():
+            with self.subTest(by=by):
+                self.scene({"A": (10, 30), "B": (30, 60)}, into={0: 0, 15: 3, 30: 3, 40: 3, 50: 5})
+                was = self.plays("into", "A")
+                edit(self.sid("B"))
+                self.assertGreater(self.seq.shot_by_name("A").start, 10)
+                self.assertEqual(self.plays("into", "A"), was)
+
+    def test_the_first_shot_retimed_over_what_stands_before_it(self):
+        """Bug (2026-12-29): its keys were laid between those it did not have."""
+        for edit in (
+            lambda a: self.seq.resize_shot(a, 5, 20),
+            lambda a: self.seq.set_shot_edge(a, new_start=5, scale=True),
+        ):
+            self.scene({"A": (10, 20)}, over={0: 4, 7: 0, 8: 2, 11: 1, 20: 4})
+            opens = self.seq.play("over", 10)
+            edit(self.sid("A"))
+            over = self.seq.curves["over"]
+            self.assertEqual([over[t] for t in sorted(over)], [4, 0, 2, opens, 1, 4])
+            self.assertEqual(sorted(over)[3:], [5, 6.5, 20])
+
+    def test_a_curve_that_runs_through_every_shot(self):
+        """Bug (2026-12-29): with no key in any of them, the ones that stayed played
+        it at another speed once the first was keyed."""
+        shots = {"A": (10, 20), "B": (30, 50), "C": (60, 80)}
+        for by, edit in {
+            "later": lambda s: s.slide_shot(self.sid("A"), 15, None),
+            "earlier": lambda s: s.slide_shot(self.sid("A"), 5, None),
+            "together": lambda s: s.slide_shot(self.sid("B"), 35, "upstream"),
+            "the last": lambda s: s.slide_shot(self.sid("C"), 70, None),
+            "the end": lambda s: s.resize_shot_bounds(self.sid("B"), 30, 55),
+            "clip": lambda s: s.move_object_in_shot(self.sid("B"), "clip", 35, 45, 45),
+        }.items():
+            with self.subTest(by=by):
+                self.scene(shots, ramp={0: 0, 100: 10}, clip={35: 0, 45: 1})
+                was = {n: self.plays("ramp", n) for n in shots}
+                edit(self.seq)
+                self.assertNotEqual(
+                    {n: (float(a), float(b)) for n, (a, b) in shots.items()},
+                    {s.name: (s.start, s.end) for s in self.seq.shots},
+                )
+                self.assertEqual({n: self.plays("ramp", n, len(was[n])) for n in shots}, was)
+
+    def test_a_curve_keyed_in_a_shot_that_is_retimed(self):
+        """Bug (2026-12-29): one that runs on into the shots beside it, with no key
+        on a bound, played those at another speed; on the bound that stays put too."""
+        for gap in (0, 10):
+            shots = {"A": (10, 20), "B": (20 + gap, 40 + gap), "C": (40 + 2 * gap, 60 + 2 * gap)}
+            start, end = shots["B"]
+            for by, edit in {
+                "longer": lambda s, b: s.resize_shot(b, start, end + 5),
+                "shorter": lambda s, b: s.resize_shot(b, start, end - 5),
+                "opens later": lambda s, b: s.resize_shot(b, start + 5, end),
+                "drawn in": lambda s, b: s.resize_shot(b, start + 1, end - 6),
+                "shorter alone": lambda s, b: s.set_shot_edge(b, new_end=end - 5, scale=True),
+                "later alone": lambda s, b: s.set_shot_edge(b, new_start=start + 5, scale=True),
+            }.items():
+                with self.subTest(gap=gap, by=by):
+                    self.scene(shots, ramp={0: 0, start + 8: 10, 100: 0}, by={0: 0, 100: 9})
+                    was = {(o, n): self.plays(o, n) for o in ("ramp", "by") for n in "AC"}
+                    edit(self.seq, self.sid("B"))
+                    self.seq.reconcile_system_edits()
+                    self.assertNotIn(10, (self.seq.curves["ramp"].get(start + 8.0),))
+                    self.assertEqual({(o, n): self.plays(o, n) for o, n in was}, was)
+                    own = [t for t in self.seq.curves["ramp"] if not self.seq.ledger.owns_key("ramp", t)]
+                    self.assertEqual(len(own), 3, "a key put in is the system's")
+
+    def test_a_held_key_after_a_shot_is_laid_on_no_other(self):
+        """Bug (2026-12-29): it stops no slide, as it moves nothing, and was laid
+        between the next shot's keys, or on one: then the slide was refused, with
+        the pose the first shot opens on already keyed."""
+        shots = {"A": (17, 41), "B": (46, 65), "C": (70, 88)}
+        for by in range(1, 5):
+            with self.subTest(by=by):
+                self.scene(shots, runs={0: 0, 25: 5}, held={35: 1, 69: 1, 73: 2, 88: 2})
+                was = {(o, n): self.plays(o, n) for o in ("runs", "held") for n in shots}
+                self.seq.slide_shot(self.sid("B"), 46 + by, "upstream")
+                self.assertEqual(self.seq.shot_by_name("B").start, 46 + by)
+                self.assertEqual({(o, n): self.plays(o, n) for o, n in was}, was)
+
+    def test_a_sound_goes_with_the_shot_it_starts_in(self):
+        """Bugs (2026-12-29): one on the first frame of a shot that touches the one
+        before it stayed behind; one in the gap after a shot landed in the next."""
+        shots = {"A": (0, 20), "B": (20, 40), "C": (60, 80)}
+        sounds = {"a": ("A", 0), "seam": ("B", 0), "end": ("B", 20), "gap": ("B", 32), "c": ("C", 0)}
+        for by, edit in {
+            "move": lambda s, b: s.move_shot(b, 25),
+            "alone": lambda s, b: s.slide_shot(b, 25, None),
+            "far": lambda s, b: s.slide_shot(b, 45, None),
+            "together": lambda s, b: s.slide_shot(b, 25, "upstream"),
+            "gap": lambda s, b: s.apply_gap(6, scope="start", shot_id=b),
+            "respace": lambda s, b: s.respace(20, start_frame=5),
+            "swap": lambda s, b: s.swap_shots(b, self.sid("C")),
+            "end": lambda s, b: s.resize_shot_bounds(b, 20, 45),
+            "retime": lambda s, b: s.resize_shot(b, 20, 45),
+        }.items():
+            with self.subTest(by=by):
+                self.scene(shots, a={0: 0, 80: 8})
+                self.seq.sounds = {n: shots[s][0] + float(t) for n, (s, t) in sounds.items()}
+                was = dict(self.seq.sounds)
+                edit(self.seq, self.sid("B"))
+                self.assertNotEqual(self.seq.sounds, was)
+                at = {n: self.seq.shot_by_name(s).start + t for n, (s, t) in sounds.items()}
+                if by in ("end", "retime"):  # what is past its old end goes with the gap
+                    at["gap"] += 5
+                self.assertEqual(self.seq.sounds, at)
+                spans = [(s.start, s.end) for s in self.seq.shots]
+                self.assertFalse([1 for lo, hi in spans if lo <= at["gap"] <= hi], "in no shot")
+
+    def test_a_sound_in_a_gap_that_narrows(self):
+        """Bug (2026-12-29): the next shot came to lie over its start, and played it."""
+        shots = {"A": (0, 20), "B": (40, 60)}
+        for by, edit in {
+            "slide": lambda s, b: s.slide_shot(b, 26, None),
+            "move": lambda s, b: s.move_shot(b, 21),
+            "gap": lambda s, b: s.apply_gap(3, scope="start", shot_id=b),
+            "respace": lambda s, b: s.respace(6, start_frame=5),
+            "flush": lambda s, b: s.respace(0, start_frame=0),
+            "again": lambda s, b: (s.respace(0, start_frame=0), s.respace(0, start_frame=0)),
+            "retime": lambda s, b: s.set_shot_edge(b, new_start=26, scale=True),
+            "retime flush": lambda s, b: s.set_shot_edge(b, new_start=20, scale=True),
+        }.items():
+            with self.subTest(by=by):
+                self.scene(shots, a={0: 0, 60: 0})
+                self.seq.sounds = {"a": 7.0, "near": 22.0, "far": 38.0, "b": 40.0}
+                edit(self.seq, self.sid("B"))
+                a, b = self.seq.sorted_shots()
+                now = self.seq.sounds
+                self.assertEqual(now["a"] - a.start, 7)
+                if "retime" not in by:  # that leaves the sounds of its shot
+                    self.assertEqual(now["b"], b.start)
+                self.assertTrue(a.end <= now["near"] <= now["far"] < b.start, now)
+                self.assertTrue(all(t == int(t) for t in now.values()), now)
+
+    def test_a_sound_a_gap_has_room_for_stays(self):
+        self.scene({"A": (0, 20), "B": (40, 60)}, a={0: 0, 60: 0})
+        self.seq.sounds = {"near": 22.0, "next": 25.0}
+        self.seq.slide_shot(self.sid("B"), 26, None)
+        self.assertEqual(self.seq.sounds, {"near": 22.0, "next": 25.0})
+
+    def test_a_curve_through_a_shot_that_touches_the_one_retimed(self):
+        """Bug (2026-12-29): the one key the two share was held as the last of the
+        retimed one, and the other stood still from its first frame."""
+        for by, edit in {
+            "earlier": lambda s, a: s.set_shot_edge(a, new_start=-2, scale=True),
+            "shorter": lambda s, a: s.set_shot_edge(a, new_end=18, scale=True),
+            "later": lambda s, a: s.resize_shot(a, 4, 20),
+            "longer": lambda s, a: s.resize_shot(a, 0, 24),
+        }.items():
+            with self.subTest(by=by):
+                self.scene({"A": (0, 20), "B": (20, 40), "C": (41, 60)}, runs={10: 0, 50: 4})
+                was = {n: self.plays("runs", n) for n in "BC"}
+                edit(self.seq, self.sid("A"))
+                self.seq.reconcile_system_edits()
+                self.assertEqual({n: self.plays("runs", n) for n in "BC"}, was)
+
+    def test_a_shot_deleted_whose_keys_stay(self):
+        """Bugs (2026-12-29): the shot before it was let go of its last key, and ran
+        to the first one left; the next, landing on that shot's end, lay over them."""
+        for at, keys in (
+            ((21, 50, 50, 90), {0: 0, 10: 2, 21: 5, 35: 1, 50: 5, 60: 0}),
+            ((25, 50, 55, 90), {0: 0, 10: 2, 25: 5, 40: 1, 55: 5, 65: 0}),
+            ((20, 50, 50, 90), {0: 0, 10: 2, 20: 5, 35: 1, 50: 5, 60: 0}),
+            ((20, 50, 50, 90), {0: 0, 10: 2, 50: 5, 60: 0}),  # A ends on no key
+        ):
+            shots = {"A": (0, 20), "B": at[:2], "C": at[2:]}
+            for how, last in (
+                (dict(delete_contents=False), "C"),
+                (dict(delete_contents=False, close_gap=False), "C"),
+                (dict(delete_contents=False), "B"),
+                (dict(), "C"),  # with its keys: *stays* is none of its objects
+            ):
+                with self.subTest(at=at, how=how, last=last):
+                    held = {n: span for n, span in shots.items() if n <= last}
+                    self.scene(held, stays=keys, own={30: 1, 40: 1})
+                    self.seq.store.update_shot(self.sid("B"), objects=["own"])
+                    was = {n: self.plays("stays", n) for n in held if n != "B"}
+                    self.seq.delete_shot(self.sid("B"), **how)
+                    self.assertEqual({n: self.plays("stays", n) for n in was}, was)
+                    self.assertGreaterEqual(len(self.seq.curves["stays"]), len(keys))
+
+    def test_a_shot_deleted_with_the_key_a_hold_ends_on(self):
+        """Bug (2026-12-29): the shot before it, on one level up to that key, ran on to
+        the next one left."""
+        for close in (True, False):
+            with self.subTest(close_gap=close):
+                shots = {"A": (0, 20), "B": (20, 40), "C": (50, 80)}
+                self.scene(shots, a={-7: 0, 47: 0, 69: 5, 80: 0})
+                was = self.plays("a", "A"), self.plays("a", "C")
+                self.seq.delete_shot(self.sid("B"), close_gap=close)
+                self.assertEqual((self.plays("a", "A"), self.plays("a", "C")), was)
+
+    def test_a_shots_start_set_to_a_part_of_a_frame(self):
+        """Bug (2026-12-29): it was a slide written twice, one of them unrounded."""
+        self.scene({"A": (10, 20), "B": (25, 45)}, a={12: 0, 18: 3, 30: 1})
+        for at, start in ((10.2, 10), (12.6, 13)):
+            self.seq.set_shot_start(self.sid("A"), at, ripple=False)
+            self.assertEqual([s.start for s in self.seq.sorted_shots()], [start, 25])
+        self.assertIn(15.0, self.seq.curves["a"], "its keys on whole frames")
+
+    def test_keys_a_caller_parked_before_the_first_shot(self):
+        """A clip drag parks its keys far before every shot while the room is made:
+        they stand there for nothing, and where they lie is where it finds them.
+        What else stands there gives way (bug, 2026-12-29: it did not)."""
+        clip = {12: 0, 18: 3, -1005: 7, -1000: 8}
+        self.scene({"A": (10, 20), "B": (25, 45)}, clip=clip, into={0: 0, 7: 2, 15: 3, 20: 5})
+        was = self.plays("into", "A")
+        self.seq.parked = -1000.0
+        with self.seq.pending_bounds({self.sid("B"): (15, 45)}):
+            self.seq.ripple_upstream(self.sid("B"), 15, -10)
+        self.assertEqual(
+            self.seq.curves["clip"], {(t - 10 if t > 0 else t): v for t, v in clip.items()}
+        )
+        self.assertEqual(self.plays("into", "A"), was)
+
+    def test_a_reorder(self):
+        """Bug (2026-12-26): a shot an object has no key in held or crossed a
+        pose; between its new neighbors it played toward theirs."""
+        shots = {"A": (0, 20), "B": (25, 45), "C": (50, 70), "D": (75, 95)}
+        curves = {
+            "held": {5: 0, 15: 3, 80: 3, 90: 8},  # still in B and C
+            "crossing": {10: 0, 85: 9},  # through B and C, no key in either
+            "keyed": {t: t % 7 for t in range(0, 96, 5)},
+            "late": {60: 1, 65: 4},  # its first pose held before it, its last after
+            "still": {30: 2, 40: 2},
+        }
+        for what, edit in {
+            "first": lambda s: s.move_shot_to_position(self.sid("C"), 1),
+            "last": lambda s: s.move_shot_to_position(self.sid("B"), 4),
+            "swap": lambda s: s.swap_shots(self.sid("A"), self.sid("C")),
+        }.items():
+            with self.subTest(order=what):
+                self.scene(shots, **curves)
+                self.seq.store.gap = 5
+                was = {(o, n): self.plays(o, n) for o in curves for n in shots}
+                edit(self.seq)
+                for (obj, name), poses in was.items():
+                    self.assertEqual(self.plays(obj, name), poses, (obj, name))
+                self.assertEqual(len(self.seq.curves["still"]), 2, "no key it needs")
+
+    def test_a_reorder_of_touching_shots(self):
+        """Bug (2026-12-26): of the pose two shots share on their seam, the one
+        laid elsewhere kept none, and one that held it toward its end or start
+        without a key played its new neighbor's."""
+        shots = {"A": (0, 20), "B": (20, 40), "C": (40, 60), "D": (60, 80)}
+        curves = {
+            "opens": {20: 2, 35: 7, 65: 0, 75: 3},  # its first pose on A's end
+            "closes": {0: 0, 20: 5, 45: 5, 60: 1},  # its last on D's start
+            "keyed": {t: t % 7 for t in range(0, 81, 5)},
+        }
+        for i, name in enumerate(shots):
+            for place in range(1, 5):
+                if place == i + 1:
+                    continue
+                with self.subTest(shot=name, place=place):
+                    self.scene(shots, **curves)
+                    self.seq.store.gap = 5
+                    was = {(o, n): self.plays(o, n) for o in curves for n in shots}
+                    self.seq.move_shot_to_position(self.sid(name), place)
+                    now = {(o, n): self.plays(o, n) for o, n in was}
+                    self.assertEqual(now, was)
+
+    def test_a_reorder_that_moves_two_shots_further_apart(self):
+        """They stay neighbors, at the store's gap instead of their own."""
+        self.scene(
+            {"A": (0, 20), "B": (25, 45), "C": (46, 66), "D": (67, 87)},
+            crossing={10: 0, 80: 7},
+        )
+        self.seq.store.gap = 10
+        was = {n: self.plays("crossing", n) for n in "ABCD"}
+        self.seq.move_shot_to_position(self.sid("A"), 2)
+        self.assertEqual({n: self.plays("crossing", n) for n in "ABCD"}, was)
+
+    def test_a_reorder_that_closes_a_gap_is_not_refused_for_its_own_pins(self):
+        self.scene({"A": (0, 20), "B": (25, 45), "C": (50, 70)}, b={3: 0, 62: 7})
+        self.seq.store.gap = 0
+        self.seq.move_shot_to_position(self.sid("C"), 1)
+        self.assertEqual([s.name for s in self.seq.sorted_shots()], ["C", "A", "B"])
+
+    def test_nor_one_that_lays_another_shot_against_an_old_seam(self):
+        """Bug (2026-12-27): B's start and A's end are one frame, so the pose kept
+        there for B met the first key of C, laid against A: refused, after the
+        pose was keyed. In Maya the frame got both keys."""
+        self.scene({"A": (0, 20), "B": (20, 40), "C": (41, 61)}, b={5: 0, 41: 9, 55: 3})
+        self.seq.store.gap = 0
+        # C up to its last key: it is held from there on.
+        def plays():
+            return (self.plays("b", "B"), self.plays("b", "C", 15))
+
+        was = plays()
+        self.seq.move_shot_to_position(self.sid("C"), 2)
+        self.assertEqual([s.name for s in self.seq.sorted_shots()], ["A", "C", "B"])
+        self.assertEqual(plays(), was)
+
+    def test_nor_for_a_key_that_comes_to_lie_on_one(self):
+        """Bug (2026-12-27): a stray key ten frames past the last shot goes along
+        with it, onto the first frame of the next in the new order."""
+        self.scene({"A": (0, 20), "B": (25, 45), "C": (50, 70)}, b={-5: 2, 10: 0, 62: 7, 80: 3})
+        self.seq.store.gap = 10
+        self.seq.move_shot_to_position(self.sid("C"), 1)
+        self.assertEqual([s.name for s in self.seq.sorted_shots()], ["C", "A", "B"])
+
+    def test_a_clip_sent_in_front_of_a_shots_content(self):
+        """Bug (2026-12-26): the room made for it at the destination's start
+        stretched whatever ran on from the shot before, which has no key of its
+        own on its end."""
+        for copied in (False, True):
+            with self.subTest(copied=copied):
+                self.scene(
+                    {"S1": (21, 41), "S2": (46, 76), "S3": (81, 105)},
+                    a={25: 5, 39: 2, 81: 0, 100: 4},
+                    b={50: 1, 90: 7},
+                )
+                was = [self.plays(o, "S2") for o in "ab"]
+                run = [{"kind": "anim", "obj": "a", "start": 25.0, "end": 39.0}]
+                send = "copy_sequences_to_shot" if copied else "move_sequences_to_shot"
+                getattr(self.seq, send)(run, self.sid("S3"))
+                self.assertGreater(self.seq.shot_by_name("S3").end, 105)
+                self.assertEqual([self.plays(o, "S2") for o in "ab"], was)
+
+    def test_two_clips_that_share_a_key_each_take_it(self):
+        """Bug (2026-12-28): sent from two shots that touch, the later clip came
+        without the key it opened on, and played toward its second from the last
+        of the first."""
+        shots = {"C": (0, 20), "A": (30, 50), "B": (50, 70)}
+        rig = {30: 0, 40: 5, 50: 1, 60: 7, 70: 2}
+        for how in ("move", "copy"):
+            with self.subTest(how):
+                self.scene(shots, rig=rig)
+                was = self.plays("rig", "A"), self.plays("rig", "B")
+                runs = [
+                    {"kind": "anim", "obj": "rig", "start": float(lo), "end": float(hi)}
+                    for lo, hi in (shots["A"], shots["B"])
+                ]
+                send = getattr(self.seq, how + "_sequences_to_shot")
+                send(runs, self.sid("C"))
+                there = self.plays("rig", "C")
+                n = len(there) - len(was[1])
+                self.assertEqual((there[:21], there[n:]), was)
+
+    def test_a_shot_slid_over_the_keys_of_a_gap(self):
+        """Bug (2026-12-27): the gap's keys were pushed on through every shot
+        before it, or the slide was refused where one met a pose of the shot's.
+        They are retimed into what is left of the gap, as a respace does."""
+        for step in (1, 2, 3, 4):
+            for start in (89, 88, 85, 82, 81, 80):
+                with self.subTest(key_every=step, start=start):
+                    self.scene(
+                        {"A": (0, 30), "B": (40, 80), "C": (90, 120)},
+                        rig={t: t * 7 % 11 for t in range(0, 121, step)},
+                    )
+                    self.seq.reconcile_system_edits()  # as after any edit: each gap held
+                    n = len(self.seq.curves["rig"])
+                    was = [self.plays("rig", name) for name in "ABC"]
+                    self.seq.slide_shot(self.sid("C"), start, None)
+                    self.assertEqual([self.plays("rig", name) for name in "ABC"], was)
+                    self.assertEqual(self.seq.shot_by_name("C").start, max(start, 81))
+                    self.assertGreaterEqual(len(self.seq.curves["rig"]), n, "none lost")
+
+    def test_a_copy_over_a_shot_that_touches_others(self):
+        """Bug (2026-12-27): the copy took the frame two shots share, and the one
+        beside it ran to the copy's pose. What follows moves on by a frame."""
+        touching = {"A": (0, 20), "B": (20, 40), "C": (40, 60)}
+        apart = dict(touching, C=(50, 70))
+        keys = {0: 0, 10: 5, 20: 1, 29: 3, 40: 6, 50: 7, 60: 2, 70: 4}
+        same = {0: 1, 10: 5, 20: 1, 29: 3, 40: 1, 50: 7, 60: 1, 70: 1}
+        for shots, rig, source, over in (
+            (touching, keys, "A", "C"),
+            (touching, keys, "B", "C"),
+            (apart, keys, "C", "B"),
+            (touching, same, "A", "B"),  # one pose: they still touch
+            (touching, same, "C", "B"),
+        ):
+            with self.subTest(shots=shots, rig=rig, source=source, over=over):
+                self.scene(shots, rig=rig)
+                self.seq.reconcile_system_edits()
+                was = {name: self.plays("rig", name) for name in shots}
+                self.seq.copy_shot_content(self.sid(source), self.sid(over))
+                now = {name: self.plays("rig", name) for name in shots}
+                self.assertEqual(now, {**was, over: was[source]})
+
+    def test_a_copy_takes_none_of_the_animators_keys_past_the_shot(self):
+        """Bug (2026-12-28): a copied object the destination does not list lost its
+        keys after it, all of them past the last shot; and those in it, cut late,
+        kept the destination longer than the copy."""
+        shots, after = {"A": (0, 20), "B": (30, 50)}, {100: 7, 110: 2, 120: 5}
+        for rig in ({0: 1, 10: 5, 20: 3}, {0: 1, 10: 5, 20: 3, 35: 4, 45: 9}):
+            for ends in ((0, 20), (0, 10)):
+                with self.subTest(keys=len(rig), source=ends):
+                    self.scene({**shots, "A": ends}, rig={**rig, **after}, own={30: 0, 50: 4})
+                    self.seq.store.update_shot(self.sid("A"), objects=["rig"])
+                    self.seq.store.update_shot(self.sid("B"), objects=["own"])
+                    was = self.plays("rig", "A")
+                    self.seq.copy_shot_content(self.sid("A"), self.sid("B"))
+                    self.assertEqual(self.plays("rig", "B"), was)
+                    kept = {t: v for t, v in self.seq.curves["rig"].items() if t > 60}
+                    self.assertEqual(kept, after)
+
+    def test_a_copy_that_grows_the_last_shot_moves_what_follows_it(self):
+        """Bug (2026-12-29): the copied object's keys after the last shot were cut
+        as far as the shot grew. They follow it, as a shot after it would."""
+        self.scene({"A": (0, 30), "B": (40, 60)}, rig={0: 1, 10: 5, 30: 3, 65: 7, 68: 2, 90: 5}, own={40: 0, 60: 4})
+        self.seq.store.update_shot(self.sid("A"), objects=["rig"])
+        self.seq.store.update_shot(self.sid("B"), objects=["own"])
+        was = self.plays("rig", "A")
+        self.seq.copy_shot_content(self.sid("A"), self.sid("B"))
+        self.assertEqual(self.seq.shot_by_name("B").end, 70)
+        self.assertEqual(self.plays("rig", "B"), was)
+        self.assertEqual({t: v for t, v in self.seq.curves["rig"].items() if t > 70}, {75: 7, 78: 2, 100: 5})
+
+    def test_keys_picked_in_several_shots_go_as_picked(self):
+        """Bug (2026-12-29): the Graph view sends one run for all the keys picked on
+        a curve. What the shots after the destination moved on by was added to the
+        keys before it too: keys beside the picked ones went, or none did."""
+        shots = {"A": (0, 20), "B": (20, 40), "C": (40, 60)}
+        for name, picks, keys in (
+            ("C", (10, 50), range(61)),
+            ("B", (10, 50), range(71)),
+            ("C", (10, 30, 50), range(0, 61, 10)),
+            ("B", (10, 50, 65), range(0, 71, 5)),
+        ):
+            for how in ("move", "copy"):
+                with self.subTest(to=name, picks=picks, every=keys.step, how=how):
+                    # each key a value of its own, which says which it was
+                    self.scene(shots, rig={t: 100 + t for t in keys})
+                    run = {"kind": "anim", "obj": "rig", "start": float(picks[0]), "end": float(picks[-1])}
+                    send = getattr(self.seq, how + "_sequences_to_shot")
+                    send([dict(run, times=[float(t) for t in picks])], self.sid(name))
+                    dest = self.seq.shot_by_name(name)
+                    now = {t: [at for at, v in self.seq.curves["rig"].items() if v == 100 + t] for t in keys}
+                    self.assertEqual([t for t, at in now.items() if not at], [], "lost")
+                    for pick in picks:
+                        self.assertTrue(any(dest.start <= at <= dest.end for at in now[pick]), pick)
+                    sent = {pick for pick in picks if not shots[name][0] <= pick <= shots[name][1]}
+                    others = {t for t in keys if not shots[name][0] <= t <= shots[name][1]}
+                    gone = {t for t in others if all(dest.start <= at <= dest.end for at in now[t])}
+                    self.assertEqual(gone, sent if how == "move" else set())
+
+    def test_a_key_past_the_last_shot_goes_in_alone(self):
+        """Bug (2026-12-29): the last shot grew over the keys after it, and took the
+        one beside the key that was picked."""
+        for how, left in (("move", {}), ("copy", {56: 45})):
+            with self.subTest(how):
+                self.scene({"A": (0, 20), "B": (20, 40)}, rig={t: t for t in (0, 10, 20, 30, 40, 45, 46)})
+                run = {"kind": "anim", "obj": "rig", "start": 45.0, "end": 45.0, "times": [45.0]}
+                getattr(self.seq, how + "_sequences_to_shot")([run], self.sid("B"))
+                self.assertEqual(
+                    self.seq.curves["rig"], {0: 0, 10: 10, 20: 20, 30: 30, 40: 40, 51: 45, **left, 57: 46}
+                )
+
+    def test_a_copy_that_fails_gives_the_source_its_keys_back(self):
+        shots = {"A": (0, 20), "B": (30, 50), "C": (60, 80)}
+        self.scene(shots, rig={-10: 0, 10: 5, 35: 9, 70: 2})
+        was = {t: v for t, v in self.seq.curves["rig"].items() if t < 25}
+
+        def fail(*_a, **_k):
+            raise RuntimeError("the curve took no key")
+
+        self.seq._copy_keys = fail
+        with self.assertRaisesRegex(RuntimeError, "took no key"):
+            self.seq.copy_shot_content(self.sid("A"), self.sid("C"))
+        self.assertEqual({t: v for t, v in self.seq.curves["rig"].items() if t < 25}, was)
+
+    def test_a_shot_that_cannot_come_in_keeps_the_copied_one_longer(self):
+        """Bug (2026-12-28): its new end was refused after its keys were cut."""
+        self.scene({"A": (0, 10), "B": (20, 50), "C": (60, 80)}, rig={0: 1, 10: 4, 60: 2, 80: 3})
+        was = self.plays("rig", "A")
+
+        def refuse(*_a, **_k):
+            raise ShotBoundaryConflict([])
+
+        self.seq.resize_shot_bounds = refuse
+        self.seq.copy_shot_content(self.sid("A"), self.sid("B"))
+        self.assertEqual(self.bounds()[1], ("B", 20, 50))
+        self.assertEqual(self.plays("rig", "B", 11), was)
+
+    def test_an_animators_key_on_a_seam_stays_theirs(self):
+        """Bug (2026-12-28): parted and closed again, the seam kept the copy the
+        parting made, the system's, and the next edge drag deleted the key."""
+        shots = {"A": (0, 20), "B": (20, 40), "C": (40, 60), "D": (60, 80)}
+        rig = {0: 1, 7: 4, 20: 1, 30: 6, 40: 1, 47: 8, 60: 2, 70: 5, 80: 3}
+        edits = {
+            "a slide there and back": lambda sid: [
+                self.seq.slide_shot(sid("C"), start) for start in (50, 40)
+            ],
+            "a copy beside it": lambda sid: self.seq.copy_shot_content(sid("A"), sid("B")),
+            "a copy of another": lambda sid: self.seq.copy_shot_content(sid("D"), sid("B")),
+        }
+        for name, edit in edits.items():
+            with self.subTest(name):
+                self.scene(shots, rig=rig, own={60: 0, 70: 5, 80: 3})
+                if name == "a copy of another":
+                    self.seq.store.update_shot(self.sid("D"), objects=["own"])
+                edit(self.sid)
+                starts = [self.seq.shot_by_name(n).start for n in "CD"]
+                owned = [t for t in starts if self.seq.ledger.owns_key("rig", t)]
+                self.assertEqual(owned, [], "still the animator's")
+                self.assertLessEqual(set(starts), set(self.seq.curves["rig"]))
+
+    def test_a_copy_takes_what_its_source_plays_from_outside_it(self):
+        """Bug (2026-12-28): only the keys inside the source were copied, so the
+        copy ran from the shot before it to its first key, and on past its last."""
+        shots = {"A": (0, 20), "B": (30, 50), "C": (60, 80)}
+        for name, rig, closes in (
+            # Its ramp out ran to a key the copy replaces: that pose is keyed.
+            ("a ramp in and out", {0: 0, 10: 4, 40: 10, 70: 4, 80: 8}, {50.0: 8.0}),
+            ("holds", {0: 0, 10: 4, 35: 4, 40: 10, 45: 6, 55: 6, 70: 2}, {}),
+        ):
+            with self.subTest(name):
+                self.scene(shots, rig=rig)
+                self.seq.reconcile_system_edits()
+                was = {shot: self.plays("rig", shot) for shot in shots}
+                keys = {t: v for t, v in self.seq.curves["rig"].items() if t < 60}
+                self.seq.copy_shot_content(self.sid("B"), self.sid("C"))
+                now = {shot: self.plays("rig", shot) for shot in shots}
+                self.assertEqual(now, {**was, "C": was["B"]})
+                left = {t: v for t, v in self.seq.curves["rig"].items() if t < 60}
+                self.assertEqual(left, {**keys, **closes}, "no key borrowed stays")
+
+    def test_a_curve_that_keeps_its_keys_holds_no_shot_apart(self):
+        """Bug (2026-12-28): a referenced curve that moves across a seam kept the
+        shots a frame apart, and its keys, which never land, refused the slide."""
+        shots = {"A": (0, 20), "B": (20, 40), "C": (50, 70)}
+        rig, ref = {0: 0, 10: 3, 20: 1, 30: 5, 40: 1, 60: 7, 70: 1, 50: 1}, {20: 5, 21: 9}
+        self.SEQUENCER = _ReferencedScene
+        self.scene(shots, rig=rig)
+        self.seq.curves["ref"] = _KeptKeys(ref)
+        for start in (21, 20):
+            self.seq.slide_shot(self.sid("B"), start)
+            self.assertEqual(self.seq.shot_by_name("B").start, start)
+        self.seq.copy_shot_content(self.sid("C"), self.sid("B"))
+        self.assertEqual(self.seq.shot_by_name("B").start, 20)
+
+    def test_a_refused_copy_over_a_touching_shot_cuts_nothing(self):
+        self.scene({"A": (0, 20), "B": (20, 40)}, rig={0: 0, 20: 1, 30: 5, 40: 6})
+        was = self.seq.store.snapshot_bounds(), dict(self.seq.curves["rig"])
+
+        def refuse(*_a, **_k):
+            raise ShotBoundaryConflict([])
+
+        self.seq._apply_plan = refuse
+        with self.assertRaises(ShotBoundaryConflict):
+            self.seq.copy_shot_content(self.sid("A"), self.sid("B"))
+        self.assertEqual((self.seq.store.snapshot_bounds(), self.seq.curves["rig"]), was)
+
+    def test_clips_sent_to_a_shot_that_touches_others(self):
+        """Bug (2026-12-28): a clip landing on the frame two shots share gave the
+        one beside it its pose, and a moved one took a pose of its source's
+        neighbors along."""
+        touching = {"A": (0, 20), "B": (20, 40), "C": (40, 60), "D": (60, 80)}
+        apart = {"A": (0, 20), "B": (25, 45), "C": (45, 65), "D": (70, 90)}
+        dense = {t: t * 7 % 11 for t in range(0, 91, 5)}
+        sparse = {4: 0, 14: 5, 32: 2, 38: 6, 52: 1, 58: 3, 72: 4, 78: 9}
+        # Its first pose is played before it, its last after it.
+        inner = {t: v for t, v in dense.items() if 20 <= t <= 60}
+        for shots, rig in itertools.product((touching, apart), (dense, sparse, inner)):
+            keyed = [n for n, (a, b) in shots.items() if sum(a <= t <= b for t in rig) > 1]
+            for source, dest in itertools.permutations(keyed, 2):
+                for first, last in ((0, -1), (0, 1), (-2, -1)):
+                    for how in ("move", "copy"):
+                        case = dict(shots=shots["B"], keys=len(rig), sent=source + dest)
+                        with self.subTest(how=how, run=(first, last), **case):
+                            self.check_sent(shots, rig, source, dest, first, last, how)
+
+    def check_sent(self, shots, rig, source, dest, first, last, how):
+        self.scene(shots, rig=rig, still={30: 2, 50: 2})
+        self.seq.reconcile_system_edits()
+        lo, hi = shots[source]
+        keyed = [t for t in sorted(rig) if lo <= t <= hi]
+        start, end = float(keyed[first]), float(keyed[last])
+        was = {name: self.plays("rig", name) for name in shots}
+        poses = [round(self.seq.play("rig", start + i), 6) for i in range(int(end - start) + 1)]
+        send = getattr(self.seq, how + "_sequences_to_shot")
+        send([{"kind": "anim", "obj": "rig", "start": start, "end": end}], self.sid(dest))
+        now = {name: self.plays("rig", name) for name in shots}
+        for name in set(shots) - {dest} - ({source} if how == "move" else set()):
+            self.assertEqual(now[name], was[name], name)
+
+        def text(run):
+            return ",".join(map(str, run)) + ","
+
+        self.assertIn("," + text(poses), "," + text(now[dest]), "the clip plays")
+        a, b = shots[dest]
+        own = [t - a for t in sorted(rig) if a <= t <= b]
+        kept = was[dest][own[0] : own[-1] + 1]
+        self.assertIn("," + text(kept), "," + text(now[dest]), "and what was there")
+        self.assertEqual(len(self.seq.curves["still"]), 2, "no key it needs")
+        for t, sid, edge in self.seq.ledger.key_records("rig"):
+            self.assertEqual(t, getattr(self.seq.shot_by_id(sid), edge))
+
+    def test_a_refused_move_or_copy_to_a_touching_shot_changes_nothing(self):
+        for how in ("move", "copy"):
+            self.scene({"A": (0, 20), "B": (20, 40)}, rig={0: 0, 10: 1, 20: 1, 30: 5, 40: 6})
+            was = self.seq.store.snapshot_bounds(), dict(self.seq.curves["rig"])
+
+            def refuse(*_a, **_k):
+                raise ShotBoundaryConflict([])
+
+            self.seq._apply_plan = refuse
+            run = [{"kind": "anim", "obj": "rig", "start": 0.0, "end": 10.0}]
+            with self.subTest(how=how), self.assertRaises(ShotBoundaryConflict):
+                getattr(self.seq, how + "_sequences_to_shot")(run, self.sid("B"))
+            now = self.seq.store.snapshot_bounds(), self.seq.curves["rig"]
+            self.assertEqual(now, was, how)
+
+    def test_a_shot_that_grows_as_far_as_the_next_ones_start(self):
+        """Bug (2026-12-28): with its new end written first the two read as
+        touching, and the pose of the one was keyed on the other's bound too."""
+        for edge, name, keys, was in (
+            ("trailing", "A", {5: 0, 24.5: 3}, {0: 1, 18: 4, 25: 7, 40: 2}),
+            ("leading", "B", {20.5: 0, 40: 3}, {0: 1, 20: 4, 28: 7, 40: 2}),
+        ):
+            with self.subTest(edge=edge):
+                self.scene({"A": (0, 20), "B": (25, 45)}, clip=keys, rig=was)
+                poses = self.plays("rig", "A"), self.plays("rig", "B")
+                self.seq.extend_shot_to_fit(self.sid(name), edge=edge, reach=5)
+                a, b = self.seq.sorted_shots()
+                self.assertEqual((a.end - a.start) + (b.end - b.start), 45, "it grew")
+
+                def play(lo, n):
+                    return [round(self.seq.play("rig", lo + i), 6) for i in range(n)]
+
+                self.assertEqual((play(a.start, 21), play(b.end - 20, 21)), poses)
+                closes, opens = play(a.end, 1), play(b.start, 1)
+                self.assertNotEqual(closes, opens, "no pose of the other's on its bound")
+
+    def test_a_gap_stays_held_on_a_curve_no_shot_lists_any_more(self):
+        """Bug (2026-12-28): a copy over the only shot that listed an object keyed
+        on a marker channel let go the hold before another shot."""
+        self.scene({"A": (0, 20), "B": (25, 45)}, rig={0: 1, 45: 2}, mark={10: 3, 30: 7})
+        self.seq._content_objects = lambda: ["rig"]
+        self.assertNotIn("mark", self.seq._gap_hold_seams())
+        self.seq.ledger.record_step("mark", 10.0, "auto", "auto")
+        self.assertEqual(self.seq._gap_hold_seams()["mark"], [10.0])
+
+    def test_a_slide_that_clears_the_keys_of_a_gap_leaves_them(self):
+        self.scene({"A": (0, 40), "B": (90, 120)}, rig={0: 1, 40: 5, 46: 7, 90: 0, 120: 3})
+        self.seq.slide_shot(self.sid("B"), 50, None)
+        self.assertIn(46.0, self.seq.curves["rig"])
+
+    def test_a_refused_clip_drag_changes_nothing(self):
+        """Bug (2026-12-26): refused for two poses the ripple would land on one
+        frame, the shot had its new start and lay over the shot before it."""
+        self.scene({"A": (0, 20), "B": (25, 50)}, clip={25: 0, 40: 1}, b={0: 0, 30: 5})
+        was = self.seq.store.snapshot_bounds(), dict(self.seq.curves["clip"])
+
+        def refuse(*_a, **_k):
+            raise ShotBoundaryConflict([])
+
+        self.seq._apply_plan = refuse
+        with self.assertRaises(ShotBoundaryConflict):
+            self.seq.move_object_in_shot(self.sid("B"), "clip", 25, 40, 10)
+        self.assertEqual((self.seq.store.snapshot_bounds(), self.seq.curves["clip"]), was)
+
+
+class _Keys(ShotSequencer):
+    """A curve is its keys, spelled out: ``{t: (value, holds, in, out)}``."""
+
+    @staticmethod
+    def _key_times(curve, window=None):
+        lo, hi = window or (-math.inf, math.inf)
+        return [t for t in sorted(curve) if lo <= t <= hi]
+
+    @classmethod
+    def _key_values(cls, curve, lo, hi):
+        return [curve[t][0] for t in cls._key_times(curve, (lo, hi))]
+
+    @classmethod
+    def _key_shapes(cls, curve, lo, hi):
+        return [curve[t][1:] for t in cls._key_times(curve, (lo, hi))]
+
+    @staticmethod
+    def _holds_past(curve, last):
+        return True
+
+
+class _Cycling(_Keys):
+    """Its keys play again past an end of the curve."""
+
+    @staticmethod
+    def _repeats_keys(curve):
+        return True
+
+
+class _SplitGapsHeldScene(_GapsHeldScene, _SplitScene):
+    pass
+
+
+class TestAnEditLeavesHeldGapsToo(TestAnEditLeavesWhatOtherShotsPlay):
+    """The same edits where the gaps are held, as in a host."""
+
+    SEQUENCER = _SplitGapsHeldScene
+    # They name the keys of gaps that are not held, or a pin that follows its bound.
+    test_a_copy_takes_what_its_source_plays_from_outside_it = None
+    test_a_gap_stays_held_on_a_curve_no_shot_lists_any_more = None
+    test_a_shot_that_grows_as_far_as_the_next_ones_start = None
+
+    def scene(self, shots, **curves):
+        super().scene(shots, **curves)
+        self.seq.reconcile_system_edits()
+
+
+class TestAKeyThatHoldsNothing(unittest.TestCase):
+    """``_sample_is_redundant``: what may be cut without changing the curve."""
+
+    LEVEL = (True, "level", "level")
+
+    def redundant(self, keys, t, **kw):
+        return _Keys._sample_is_redundant(dict(enumerate(keys)), t, **kw)
+
+    def test_a_key_inside_a_hold_is(self):
+        self.assertTrue(self.redundant([(1.0, *self.LEVEL)] * 3, 1))
+
+    def test_a_key_of_another_value_is_not(self):
+        keys = [(1.0, *self.LEVEL), (1.5, *self.LEVEL), (1.0, *self.LEVEL)]
+        self.assertFalse(self.redundant(keys, 1))
+
+    def test_one_that_keeps_a_curved_plateau_flat_is_not(self):
+        """The halves facing into the span would bulge without it."""
+        curved = (1.0, False, "set", "set")
+        self.assertFalse(self.redundant([curved] * 3, 1))
+
+    def test_level_halves_play_the_span_flat(self):
+        keys = [
+            (1.0, False, "set", "level"),
+            (1.0, False, "level", "level"),
+            (1.0, False, "level", "set"),
+        ]
+        self.assertTrue(self.redundant(keys, 1))
+
+    def test_one_the_curve_swings_out_beside_is_not(self):
+        """Bug (2026-12-27): beside a step, or between level halves, a key was cut
+        for its value alone, and the swing its own halves give went with it."""
+        for before, halves, after in (
+            ((True, "level", "level"), ("level", "set"), "set"),
+            ((False, "set", "level"), ("set", "level"), "level"),
+            ((False, "set", "level"), ("level", "set"), "level"),
+        ):
+            keys = [(1.0, *before), (1.0, False, *halves), (1.0, True, after, "level")]
+            self.assertFalse(self.redundant(keys, 1), (before, halves, after))
+
+    def test_a_half_its_neighbor_computes_again_keeps_it(self):
+        """The one facing AWAY from the cut: the damage no value shows."""
+        for before, after in (("derived", "level"), ("level", "derived")):
+            keys = [
+                (1.0, True, before, "level"),
+                (1.0, True, "level", "level"),
+                (1.0, True, "level", after),
+            ]
+            self.assertFalse(self.redundant(keys, 1), (before, after))
+
+    def test_an_end_key_is_only_where_the_curve_holds_past_it(self):
+        keys = [(1.0, *self.LEVEL)] * 3
+        for end in (0, 2):
+            self.assertTrue(self.redundant(keys, end))
+            self.assertFalse(self.redundant(keys, end, terminal=False))
+        self.addCleanup(setattr, _Keys, "_holds_past", _Keys.__dict__["_holds_past"])
+        _Keys._holds_past = staticmethod(lambda curve, last: not last)
+        self.assertTrue(self.redundant(keys, 0))
+        self.assertFalse(self.redundant(keys, 2), "it runs on")
+
+    def test_neither_end_key_is_where_the_curve_plays_its_keys_again(self):
+        """Bug (2026-12-25): the side the key is on was asked alone, but the
+        two end keys time every repeat, on whichever side it plays."""
+        keys = dict(enumerate([(1.0, *self.LEVEL)] * 3))
+        redundant = [_Cycling._sample_is_redundant(keys, t) for t in range(3)]
+        self.assertEqual(redundant, [False, True, False])
+
+    def test_a_curves_only_key_is_not(self):
+        self.assertFalse(self.redundant([(1.0, *self.LEVEL)], 0))
+
+
+class TestWhatAShotsKeysMean(_SequencerTest):
+    """The rules over the key hooks, in a scene that fills those alone:
+    A [0, 50], B [60, 100], C [110, 150]."""
+
+    SEQUENCER = _KeyedScene
+
+    def setUp(self):
+        super().setUp()
+        self.seq = self.SEQUENCER()
+        for name, (start, end) in zip("ABC", ((0, 50), (60, 100), (110, 150))):
+            self.seq.define_shot(name, start, end, objects=["rig"])
+        self.b = self.seq.shot_by_name("B")
+
+    def curve(self):
+        return self.seq._curve_for_key("rig")
+
+    # ---- what holds a bound
+
+    def test_the_extent_is_the_animators_moving_keys(self):
+        self.seq.curves = {"rig": {60.0: 0.0, 70.0: 0.0, 80.0: 3.0, 90.0: 3.0}}
+        self.seq.ledger.record_key("rig", 90.0, self.b.shot_id, "end")
+        first, last, before, after, on_bound = self.seq._key_extent(self.b, False)
+        self.assertEqual((first, last), (70.0, 80.0))
+        self.assertEqual((before, after), (None, None))
+        self.assertEqual(on_bound, [("rig", 60.0)], "it holds nothing")
+
+    def test_a_curve_that_never_moves_there_holds_no_bound(self):
+        self.seq.curves = {"rig": {60.0: 1.0, 75.0: 1.0, 100.0: 1.0, 120.0: 2.0}}
+        self.assertEqual(
+            self.seq._key_extent(self.b, False), (None, None, None, None, [])
+        )
+
+    def test_the_outer_probe_reads_the_shots_own_gap(self):
+        self.seq.curves = {"rig": {t: t for t in (55.0, 70.0, 80.0, 105.0, 120.0)}}
+        self.assertEqual(self.seq._key_extent(self.b, True)[2:4], (None, 105.0))
+        self.assertEqual(self.seq._key_extent(self.b, True, 8.0)[2:4], (55.0, 105.0))
+        self.assertEqual(self.seq._key_extent(self.b, True, 4.0)[2:4], (None, None))
+
+    # ---- what is drawn in it
+
+    def test_a_slow_drift_is_one_track_with_its_curves(self):
+        """Its motion is below the rate the segments are read at.  Bug: the
+        track named no curve, so its clip said no attribute."""
+        self.seq.curves = {"rig": {60.0: 0.0, 100.0: 0.1}}
+        self.seq._motion_segments = lambda *a, **k: []
+        (seg,) = self.seq.collect_object_segments(self.b.shot_id)
+        self.assertEqual((seg["start"], seg["end"]), (60.0, 100.0))
+        self.assertEqual(seg["curves"], [self.curve()])
+
+    def test_a_still_member_shows_the_animators_few_marks(self):
+        self.seq.curves = {"rig": {60.0: 1.0, 70.0: 1.0, 100.0: 1.0}}
+        self.seq.ledger.record_key("rig", 100.0, self.b.shot_id, "end")
+        marks = self.seq.collect_object_segments(self.b.shot_id)
+        self.assertEqual([(m["start"], m["end"]) for m in marks], [(60.0,) * 2, (70.0,) * 2])
+        self.seq.curves = {"rig": {float(t): 1.0 for t in range(60, 100, 2)}}
+        self.assertEqual(self.seq.collect_object_segments(self.b.shot_id), [], "a bake")
+
+    def test_a_shot_with_no_member_left_is_filled_with_what_moves(self):
+        self.seq.curves = {"cam": {60.0: 0.0, 90.0: 5.0}}
+        self.seq._shot_nodes = lambda shot: [o for o in shot.objects if o in self.seq.curves]
+        self.seq._find_keyed_transforms = lambda lo, hi: ["cam"]
+        segs = self.seq.collect_object_segments(self.b.shot_id)
+        self.assertEqual([s["obj"] for s in segs], ["cam"])
+        self.assertIn("cam", self.b.objects)
+
+    # ---- what goes, and what is refused
+
+    def test_a_refused_cut_keeps_the_claims(self):
+        self.seq.curves = {"rig": {60.0: 0.0, 70.0: 1.0, 80.0: 2.0}}
+        led = self.seq.ledger
+        led.record_key("rig", 60.0, self.b.shot_id, "start")
+        locked = _LockedScene(store=self.seq.store)
+        locked.curves = self.seq.curves
+        self.assertEqual(locked._cut_shot_content(self.b.shot_id), 0)
+        self.assertFalse(locked._cut_sample(self.curve(), 60.0, led, "rig"))
+        self.assertTrue(led.owns_key("rig", 60.0))
+        self.assertEqual(self.seq._cut_shot_content(self.b.shot_id), 1)
+        self.assertFalse(led.owns_key("rig", 60.0))
+
+    def test_a_curve_keeps_its_last_two_keys(self):
+        self.seq.curves = {"rig": {60.0: 1.0, 70.0: 1.0}}
+        self.assertFalse(self.seq._cut_sample(self.curve(), 60.0))
+        self.assertEqual(sorted(self.seq.curves["rig"]), [60.0, 70.0])
+
+    def test_a_carried_sample_goes_only_while_it_holds_its_pose(self):
+        led = self.seq.ledger
+        self.seq.curves = {"rig": {60.0: 1.0, 70.0: 2.0}}
+        led.record_key("rig", 60.0, self.b.shot_id, "start")
+        self.seq._cut_carried_sample("rig", self.curve(), 60.0, 1.5)
+        self.assertEqual(sorted(self.seq.curves["rig"]), [60.0, 70.0], "another pose")
+        self.assertTrue(led.owns_key("rig", 60.0))
+        self.seq._cut_carried_sample("rig", self.curve(), 60.0, 1.0)
+        self.assertEqual(sorted(self.seq.curves["rig"]), [70.0])
+        self.assertFalse(led.owns_key("rig", 60.0))
+        self.seq._cut_carried_sample("rig", self.curve(), 70.0, 2.0)
+        self.assertEqual(sorted(self.seq.curves["rig"]), [70.0], "its last key")
+
+    def test_only_the_key_named_is_cut_a_hair_from_another(self):
+        """Bug (2026-12-26): two shots may each keep their own pose a hair
+        apart (measured on a production assembly), and cutting the one took
+        the other."""
+        for cut, left in (
+            (lambda curve: self.seq._cut_sample(curve, 60.0002), 60.0),
+            (lambda curve: self.seq._cut_sample(curve, 60.0), 60.0002),
+            (
+                lambda curve: self.seq._cut_carried_sample("rig", curve, 60.0, 2.0),
+                60.0002,
+            ),
+        ):
+            self.seq.curves = {"rig": {60.0: 2.0, 60.0002: 2.0, 70.0: 1.0, 80.0: 0.0}}
+            cut(self.curve())
+            self.assertEqual(sorted(self.seq.curves["rig"]), [left, 70.0, 80.0])
+
+    # ---- what gives way where moved keys land
+
+    def _land(self, keys, times, delta, claimed=()):
+        """The curve after a move of *times*, and the claims left on it."""
+        self.seq.curves = {"rig": {float(t): v for t, v in keys.items()}}
+        self.seq.ledger.forget_curve("rig")
+        for t in claimed:
+            self.seq.ledger.record_key("rig", t, self.b.shot_id, "start")
+        self.seq.move_attribute_keys("rig", None, delta, times)
+        return self.seq.curves["rig"], self.seq.ledger.key_times("rig")
+
+    def test_a_hold_in_the_way_is_absorbed(self):
+        keys = {100: 5.0, 120: 5.0, 140: 5.0, 150: 9.0, 160: 1.0}
+        now, claims = self._land(keys, [140, 150, 160], -20.0, [120.0, 150.0])
+        self.assertEqual(now, {100.0: 5.0, 120.0: 5.0, 130.0: 9.0, 140.0: 1.0})
+        self.assertEqual(claims, [130.0], "the hold's went with it")
+
+    def test_poses_in_the_way_are_pushed_clear_as_one_block(self):
+        """In the direction of travel, by one delta, a key the block would land
+        on with it: 130, 135 and 136 keep the frames between them."""
+        keys = {110: 1.0, 120: 2.0, 130: 5.0, 135: 8.0, 136: 5.0, 149: 0.0}
+        now, claims = self._land(keys, [110, 120], 15.0, [130.0, 136.0, 149.0])
+        self.assertEqual(
+            now, {125.0: 1.0, 135.0: 2.0, 136.0: 5.0, 141.0: 8.0, 142.0: 5.0, 149.0: 0.0}
+        )
+        self.assertEqual(claims, [136.0, 142.0, 149.0], "each on its key")
+        keys = {0: 3.0, 40: 2.0, 41: 7.0, 60: 1.0, 70: 4.0}
+        now, _claims = self._land(keys, [60, 70], -20.0)
+        self.assertEqual(now, {0.0: 3.0, 38.0: 2.0, 39.0: 7.0, 40.0: 1.0, 50.0: 4.0})
+
+    def test_a_push_stops_at_the_shots_bound(self):
+        """Bug (2026-12-27): on a curve keyed all along it, a push ran on
+        through every shot on that side. What has no room before the bound is
+        retimed into it, its claims with it, and the bound's pose is keyed."""
+        keys = {t: float(t * 7 % 11) for t in range(0, 151, 2)}  # all three shots
+        for run, delta in (((80, 100), -5), ((80, 100), -19), ((60, 80), 5), ((62, 80), 18)):
+            with self.subTest(run=run, delta=delta):
+                times = [t for t in keys if run[0] <= t <= run[1]]
+                claimed = 70.0 if delta < 0 else 90.0
+                now, claims = self._land(keys, times, float(delta), [claimed])
+                stays = [t for t in keys if not 60 < t < 100 and t not in times]
+                self.assertEqual({t: now.get(t) for t in stays}, {t: keys[t] for t in stays})
+                self.assertEqual([now[t + delta] for t in times], [keys[t] for t in times])
+                self.assertEqual(len(now), len(keys), "no pose is lost")
+                rest = sorted(t for t in now if t not in stays and t - delta not in times)
+                self.assertTrue(all(60 < t < 100 for t in rest), rest)
+                self.assertEqual(
+                    [now[t] for t in rest],
+                    [keys[t] for t in keys if t not in stays and t not in times],
+                )
+                self.assertEqual([now[t] for t in claims], [keys[claimed]])
+        self.seq.ledger.forget_curve("rig")
+        now, claims = self._land({0: 1.0, 57: 2.0, 63: 4.0, 80: 5.0, 90: 0.0}, [80, 90], -19.0)
+        self.assertEqual(sorted(now), [0.0, 57.0, 60.0, 60.75, 61.0, 71.0])
+        self.assertEqual((now[60.0], claims), (3.0, [60.0]), "B's start, pinned")
+
+    def test_a_push_between_shots_that_touch(self):
+        """No room before the seam: what is in the way shares the one frame
+        past it, and no key of the shot there moves."""
+        self.seq = self.SEQUENCER()
+        for name, (start, end) in zip("AB", ((0, 40), (40, 80))):
+            self.seq.define_shot(name, start, end, objects=["rig"])
+        self.b = self.seq.shot_by_name("B")
+        keys = {t: float(t * 7 % 11) for t in range(0, 81, 2)}
+        now, _claims = self._land(keys, [t for t in keys if t >= 60], -20.0)
+        self.assertEqual({t: now.get(t) for t in range(0, 39, 2)}, {t: keys[t] for t in range(0, 39, 2)})
+        self.assertEqual([now[t - 20.0] for t in range(60, 81, 2)], [keys[t] for t in range(60, 81, 2)])
+        between = [v for t, v in sorted(now.items()) if 39 <= t < 40]
+        self.assertEqual(between, [keys[t] for t in range(40, 60, 2)])
+        # One key there is pushed a frame, as ever.
+        now, _claims = self._land({0: 1.0, 40: 2.0, 60: 5.0, 80: 3.0}, [60, 80], -20.0)
+        self.assertEqual(now, {0.0: 1.0, 39.0: 2.0, 40.0: 5.0, 60.0: 3.0})
+
+    def test_a_lone_key_whose_pose_waits_there_merges_into_it(self):
+        keys = {0: 0.0, 20: 1.0, 40: 5.0, 41: 5.0, 60: 9.0}
+        now, claims = self._land(keys, [20], 20.0, [40.0, 41.0])
+        self.assertEqual(now, {0.0: 0.0, 40.0: 1.0, 41.0: 5.0, 60.0: 9.0})
+        self.assertEqual(claims, [41.0])
+        # On a shot's bound too: the pose has its room there already.
+        for shot in self.seq.sorted_shots():
+            self.seq.store.remove_shot(shot.shot_id)
+        self.seq.define_shot("A", 0, 41, objects=["rig"])
+        self.seq.define_shot("B", 41, 80, objects=["rig"])
+        now, _claims = self._land(keys, [20], 20.0)
+        self.assertEqual(now, {0.0: 0.0, 40.0: 1.0, 41.0: 5.0, 60.0: 9.0})
+
+    def test_some_keys_of_a_run_push_nothing(self):
+        """Keys left between them: they take frames, not a region."""
+        keys = {0: 1.0, 10: 2.0, 20: 3.0, 25: 6.0, 30: 4.0}
+        now, _claims = self._land(keys, [0, 20], 10.0)
+        self.assertEqual(now, {10.0: 1.0, 25.0: 6.0, 30.0: 3.0})
+
+    def test_a_run_is_every_key_between_its_first_and_last(self):
+        self.seq.curves = {"rig": {10.0: 1.0, 30.0: 2.0, 50.0: 3.0}}
+
+        def run(times):
+            return self.seq._is_contiguous_run(self.curve(), times)
+
+        self.assertTrue(run([10.0, 30.0002, 50.0]), "a hair off is the same key")
+        self.assertFalse(run([10.0, 50.0]))
+        self.assertFalse(run([10.0, 40.0]), "as many keys, but not these")
+        self.assertFalse(run([20.0]), "no key there")
+
+    def test_keys_the_scene_keeps_are_claimed_where_they_are(self):
+        """Bug (2026-12-25): a hold absorbed or a pose merged in the way of a
+        move dropped its claims before anyone knew whether it had gone."""
+        self.seq = _LockedScene(store=self.seq.store)
+        for keys, times, delta, claimed in (
+            ({0: 0.0, 20: 5.0, 30: 5.0, 40: 5.0, 60: 9.0}, [60], -30.0, [30.0]),
+            ({0: 0.0, 20: 3.0, 40: 5.0, 41: 5.0, 60: 9.0}, [20], 20.0, [40.0]),
+        ):
+            now, claims = self._land(keys, times, delta, claimed)
+            self.assertEqual(now, {float(t): v for t, v in keys.items()})
+            self.assertEqual(claims, claimed)
+
+    def test_what_a_run_plays_is_held_only_where_it_went(self):
+        for scene, went in ((_KeyedScene, True), (_LockedScene, False)):
+            held = []
+
+            class Scene(scene):
+                @classmethod
+                def _hold_interior_tangents(cls, *_run, **_claims):
+                    return lambda: held.append("put back")
+
+            seq = Scene(store=self.seq.store)
+            seq.curves = {"rig": {0.0: 0.0, 20.0: 3.0, 40.0: 5.0}}
+            seq.move_attribute_keys("rig", None, 10.0, [0.0, 20.0])
+            self.assertEqual(bool(held), went)
+
+    def test_the_envelope_says_which_shot_a_shared_sample_moves_with(self):
+        for lo_open, hi_closed, moved in (
+            (False, False, [55.0, 65.0, 80.0]),
+            (True, True, [50.0, 65.0, 85.0]),
+        ):
+            self.seq.curves = {"rig": {50.0: 1.0, 60.0: 2.0, 80.0: 3.0}}
+            self.seq._move_content_keys(["rig"], 50.0, 80.0, 5.0, lo_open, hi_closed)
+            self.assertEqual(sorted(self.seq.curves["rig"]), moved)
+
+    # ---- one object's keys
+
+    def test_a_key_a_hair_off_lands_where_it_was_asked(self):
+        self.seq.curves = {"rig": {70.0000002: 1.0, 90.0: 2.0}}
+        self.assertEqual(self.seq.move_attribute_keys("rig", None, 5.0, [70.0]), 1)
+        self.assertEqual(self.seq.curves["rig"], {75.0: 1.0, 90.0: 2.0})
+
+    def test_a_behaviors_key_is_copied_but_never_moved(self):
+        self.seq.curves = {"rig": {70.0: 1.0, 80.0: 2.0}}
+        self.seq.ledger.record_authored("rig", 70.0, self.b.shot_id, "fade", "rig")
+        self.assertEqual(self.seq.move_attribute_keys("rig", None, 1.0), 1)
+        self.assertEqual(sorted(self.seq.curves["rig"]), [70.0, 81.0])
+        self.assertEqual(self.seq.copy_attribute_keys("rig", None, 50.0), 2)
+        self.assertEqual(sorted(self.seq.curves["rig"]), [70.0, 81.0, 120.0, 131.0])
+
+    def test_a_curve_two_objects_play_is_copied_once(self):
+        """Bug (2026-12-27): copied again for the second object, it pushed its
+        own first copy aside."""
+        self.seq.curves, sent = {"rig": {70.0: 1.0, 80.0: 2.0}}, {}
+        how = {"window": (70.0, 80.0), "sent": sent}
+        copies = [self.seq.copy_attribute_keys("rig", None, 50.0, **how) for _ in "ab"]
+        self.assertEqual(copies, [2, 0])
+        self.assertEqual(sorted(self.seq.curves["rig"]), [70.0, 80.0, 120.0, 130.0])
+
+    def test_one_shared_delta_is_a_move_and_mixed_ones_are_not(self):
+        calls = []
+
+        class Movers(ShotSequencer):
+            @classmethod
+            def move_curve_keys(cls, curve, times, delta, **how):
+                calls.append(("move", curve, times, delta, how))
+
+            @classmethod
+            def recreate_curve_keys(cls, curve, pairs, **how):
+                calls.append(("recreate", curve, pairs, how))
+
+        Movers._commit_key_pairs("crv", [(1, 3, 7), (5, 7.0000001, None)], ledger=1)
+        Movers._commit_key_pairs("crv", [(1, 3, 7), (5, 8, 7)], ledger=1)
+        self.assertEqual(
+            calls,
+            [
+                ("move", "crv", [1, 5], 2, {"ledger": 1}),
+                ("recreate", "crv", [(1, 3), (5, 8)], {"ledger": 1}),
+            ],
+        )
+
+    def test_an_edit_by_hand_is_sorted_into_values_and_moves(self):
+        a, b = self.seq.shot_by_name("A").shot_id, self.b.shot_id
+        self.seq.ledger.record_authored("rig", 80.0, b, "fade", "rig")
+        curves, extents, left, count = self.seq.plan_key_edits(
+            [
+                ("crv", "rig", [(40.0, 5.0, 0.0), (70.0, -5.0, 2.0), (90.0, 0.0, 1.0)]),
+                ("crv", "rig", [(80.0, 3.0, 0.0), (105.0, 1.0, 0.0)]),
+            ]
+        )
+        values, moves = curves["crv"]
+        self.assertEqual(values, [(70.0, 2.0), (90.0, 1.0)])
+        self.assertEqual(moves, [(40.0, 45.0, a), (70.0, 65.0, b), (105.0, 106.0, None)])
+        self.assertEqual(extents, {a: (45.0, 45.0), b: (65.0, 65.0)})
+        self.assertEqual((left, count), ({"fade"}, 4))
+
+    def test_a_curve_two_objects_share_is_edited_once(self):
+        rows = [(70.0, 5.0, 1.0)]
+        curves, *_rest = self.seq.plan_key_edits(
+            [("crv", "rig", rows), ("crv", "rig", rows + [(80.0, 5.0, 1.0)])]
+        )
+        values, moves = curves["crv"]
+        self.assertEqual(values, [(70.0, 1.0), (80.0, 1.0)])
+        self.assertEqual([m[:2] for m in moves], [(70.0, 75.0), (80.0, 85.0)])
+
+    def test_a_seam_key_is_the_shots_it_moves_into(self):
+        a, b = self.seq.shot_by_name("A").shot_id, self.b.shot_id
+        self.b.start = 50.0
+        self.assertEqual(self.seq.shot_at(50.0, 1.0), b)
+        self.assertEqual(self.seq.shot_at(50.0, -1.0), a)
+        self.assertEqual(self.seq.shot_at(50.0), a)
+        self.assertIsNone(self.seq.shot_at(105.0))
+
+    # ---- the system's samples
+
+    def test_a_sample_follows_its_bound_or_leaves_it(self):
+        b = self.b.shot_id
+        ramp = {70.0: 0.0, 80.0: 4.0, 100.0: 6.0, 120.0: 9.0}
+        for keys, to, follow, left, claimed in (
+            (ramp, 96.0, True, [70.0, 80.0, 96.0, 120.0], [96.0]),
+            (ramp, 96.0, False, sorted(ramp), []),  # disowned where it is
+            (ramp, 80.0, True, sorted(ramp), []),  # its new frame is keyed
+            ({**ramp, 80.0: 6.0, 120.0: 6.0}, 96.0, True, [70.0, 80.0, 120.0], []),
+            ({70.0: 0.0, 80.0: 4.0}, 96.0, True, [70.0, 80.0], []),  # gone
+        ):
+            with self.subTest(keys=keys, to=to, follow=follow):
+                self.seq.curves = {"rig": dict(keys)}
+                self.seq.ledger.release("rig", 0.0, 200.0)
+                self.seq.ledger.record_key("rig", 100.0, b, "end")
+                self.b.end = to
+                self.seq._reconcile_boundary_keys(follow=follow)
+                self.assertEqual(sorted(self.seq.curves["rig"]), left)
+                self.assertEqual(self.seq.ledger.key_times("rig"), claimed)
+
+    def test_a_curve_the_scene_lost_is_forgotten(self):
+        self.seq.ledger.record_key("gone", 100.0, self.b.shot_id, "end")
+        self.seq._reconcile_boundary_keys()
+        self.assertEqual(self.seq.ledger.key_records("gone"), [])
+
+    def test_a_pin_is_claimed_for_the_first_bound_that_named_it(self):
+        self.seq.curves = {"rig": {40.0: 0.0, 120.0: 8.0}}
+        a, b = self.seq.shot_by_name("A").shot_id, self.b.shot_id
+        pins = {"rig": [(50.0, a, "end"), (50.0, b, "start")], "gone": [(60.0, b, "start")]}
+        self.assertEqual(self.seq._pin_bound_keys(pins), 1)
+        self.assertEqual(self.seq.curves["rig"][50.0], 1.0)
+        self.assertEqual(self.seq.ledger.key_records("rig"), [(50.0, a, "end")])
+
+    # ---- the gaps
+
+    def test_a_gap_is_held_from_the_last_key_before_it(self):
+        self.seq.curves = {
+            "rig": {10.0: 0.0, 55.0: 1.0, 70.0: 2.0, 90.0: 3.0, 130.0: 4.0},
+            "late": {55.0: 0.0, 70.0: 1.0},  # nothing in A to hold
+        }
+        self.assertEqual(
+            self.seq._gap_hold_seams(), {"rig": [55.0, 90.0], "late": [70.0]}
+        )
+
+    def test_a_hold_is_taken_back_only_from_the_key_it_was_put_on(self):
+        self.seq.curves = {"rig": {10.0: 0.0, 40.0: 1.0, 70.0: 2.0, 90.0: 3.0}}
+        taken = []
+        self.seq._is_gap_hold = lambda curve, t, claim: t != 70.0
+        self.seq._take_back_hold = lambda curve, t, claim: taken.append(t)
+        for t in (40.0, 70.0, 90.0, 95.0):  # held still; re-tangented; stale; gone
+            self.seq.ledger.record_step("rig", t, "auto", "auto")
+        self.assertEqual(self.seq._release_gap_holds({"rig": [40.0]}), 1)
+        self.assertEqual(taken, [90.0])
+        self.assertEqual(self.seq.ledger.step_times("rig"), [40.0])
+
+    def test_a_gap_with_only_the_systems_sample_is_not_keyed(self):
+        self.seq.curves = {"rig": {55.0: 0.0, 105.0: 1.0}}
+        self.seq.ledger.record_key("rig", 55.0, self.b.shot_id, "start")
+        self.assertEqual(
+            self.seq._gaps_keyed([(51.0, 59.0), (101.0, 109.0), (5.0, 1.0)]),
+            [False, True, False],
+        )
+
+    # ---- two poses on one frame
+
+    def test_two_poses_landing_on_one_frame_are_told_from_one(self):
+        self.seq.curves = {"rig": {20.0: 1.0, 50.0: 2.0, 60.0: 5.0, 80.0: 6.0}}
+        plan = ShotPlanner.plan_respace(self.seq.store, 0.0, 0.0)
+        conflicts, merges = self.seq._pose_collisions(plan)
+        self.assertEqual(conflicts, [("rig", 50.0, [2.0, 5.0])])
+        self.seq.curves["rig"][60.0] = 2.0
+        conflicts, merges = self.seq._pose_collisions(plan)
+        self.assertEqual((conflicts, [m[2:] for m in merges]), ([], [(50.0, [60.0], [50.0])]))
+
+    # ---- audio
+
+    def test_audio_runs_to_its_stop_or_the_range(self):
+        self.seq._audio_events = lambda: {"vo": [(10.0, 30.0), (140.0, None)]}
+        rows = self.seq._collect_audio_sequences(20.0, 150.0)
+        self.assertEqual([(r["start"], r["end"]) for r in rows], [(10.0, 30.0), (140.0, 150.0)])
+        self.seq._audio_events = lambda: {"vo": [(140.0, 180.0)]}
+        self.assertEqual(self.seq._trailing_content_extent(self.seq.shot_by_name("C")), 180.0)
+
+
+class TestAHeadRemovalIsARippleDelete(_SequencerTest):
+    """Room taken off a head is deleted where it is: the start holds, what
+    follows the room comes back onto it, and nothing before it moves.
+
+    Bug: the removal slid the shot back and put its start back, so it stopped
+    at the shot before (flush, it took back nothing) and whatever the room
+    held rode out into the gap.
+
+    A [0, 10], B [10 + gap, 40 + gap] with ten empty frames at its head, then
+    C; ``rig`` is one curve shared by all three, so at gap 0 A's closing key
+    is on B's start."""
+
+    SEQUENCER = _KeyedScene
+    GAPS = (0, 10)
+
+    def scene(self, gap, opens=4.0, **unlisted):
+        """B's content opens on *opens*; A closes on 4, which is held up to
+        B's content where the two differ."""
+        self.gap = gap
+        self.seq = self.SEQUENCER()
+        self.seq.stepped = ("rig",) if opens != 4.0 else ()
+        self.seq.curves = {
+            "rig": {
+                0.0: 0.0,
+                10.0: 4.0,
+                20.0 + gap: opens,
+                40.0 + gap: 8.0,
+                40.0 + 2 * gap: 8.0,
+                60.0 + 2 * gap: 1.0,
+            },
+            **unlisted,
+        }
+        for name, start, end in (
+            ("A", 0, 10),
+            ("B", 10 + gap, 40 + gap),
+            ("C", 40 + 2 * gap, 60 + 2 * gap),
+        ):
+            self.seq.define_shot(name, start, end, objects=["rig"])
+        self.was = self.shows()
+
+    def shows(self):
+        """What each shot's content plays, frame by frame from its end back
+        (B's from the end of its room: 20 frames)."""
+        return {
+            (name, obj): [
+                round(self.seq.play(obj, self.seq.shot_by_name(name).end - i), 6)
+                for i in range(frames + 1)
+            ]
+            for name, frames in (("A", 10), ("B", 20), ("C", 20))
+            for obj in self.seq.curves
+        }
+
+    def remove(self, frames):
+        return self.seq.add_shot_space(self.sid("B"), -frames, edge="leading")
+
+    def assertRemoved(self, frames):
+        g = self.gap
+        self.assertBounds(
+            ("A", 0, 10),
+            ("B", 10 + g, 40 + g - frames),
+            ("C", 40 + 2 * g - frames, 60 + 2 * g - frames),
+        )
+
+    def assertPlaysTheSame(self):
+        now = self.shows()
+        for key, before in self.was.items():
+            self.assertEqual(now[key], before, key)
+
+    def test_all_of_it_goes_where_the_poses_agree(self):
+        """Flush, the content's first key lands on the frame A closes on."""
+        for gap in self.GAPS:
+            with self.subTest(gap=gap):
+                self.scene(gap)
+                self.assertEqual(self.remove(30), (0.0, -10.0))
+                self.assertRemoved(10)
+                self.assertPlaysTheSame()
+
+    def test_a_shared_frame_is_never_repainted(self):
+        """The flush-seam rule: that frame is A's, so content opening on
+        another pose keeps one frame of room -- and asking again takes no
+        more.  Across a gap the start is B's own, and all of it goes."""
+        for gap, taken in ((0, 9), (10, 10)):
+            with self.subTest(gap=gap):
+                self.scene(gap, opens=6.0)
+                self.assertEqual(self.remove(30), (0.0, -float(taken)))
+                self.assertRemoved(taken)
+                self.assertPlaysTheSame()
+                self.assertEqual(self.remove(30), (0.0, 0.0))
+                self.assertRemoved(taken)
+
+    def test_part_of_it_goes_exactly_and_the_rest_stays_removable(self):
+        """Nothing put in to hold a pose counts as content afterwards."""
+        for gap, left in ((0, 1), (10, 2)):
+            with self.subTest(gap=gap):
+                self.scene(gap, opens=6.0, cam={5.0: 0.0, 55.0 + 2 * gap: 9.0})
+                self.assertEqual(self.remove(4), (0.0, -4.0))
+                self.assertEqual(self.remove(4), (0.0, -4.0))
+                self.assertRemoved(8)
+                self.assertPlaysTheSame()
+                self.assertEqual(self.remove(4), (0.0, -float(left)))
+                self.assertPlaysTheSame()
+
+    def test_motion_into_the_shot_leaves_no_room(self):
+        """A curve running from A's closing key to B's first plays from B's
+        first frame on, as the trim and the tracks read it."""
+        for gap in self.GAPS:
+            with self.subTest(gap=gap):
+                self.scene(gap, opens=6.0)
+                self.seq.stepped = ()
+                self.assertEqual(self.remove(30), (0.0, 0.0))
+                self.assertRemoved(0)
+
+    def test_a_clip_ending_on_the_seam_is_the_shot_befores(self):
+        """A's narration runs to its last frame, which is B's first."""
+        self.scene(0)
+        clip = {"kind": "audio", "obj": "vo", "start": 2, "end": 10}
+        self.seq._collect_audio_sequences = lambda lo, hi: [clip] if lo <= 10 else []
+        self.assertEqual(self.remove(30), (0.0, -10.0))
+
+    def test_an_unlisted_objects_key_is_not_empty_room(self):
+        """The camera B does not list moves four frames into the room: its
+        key is kept, and the removal stops there."""
+        for gap, taken in ((0, 3), (10, 4)):
+            with self.subTest(gap=gap):
+                at = 14.0 + gap
+                self.scene(gap, cam={0.0: 0.0, at: 5.0, 60.0 + 2 * gap: 9.0})
+                with self.assertLogs("pythontk", "INFO") as said:
+                    self.assertEqual(self.remove(30), (0.0, -float(taken)))
+                self.assertIn("cam", "".join(said.output))
+                self.assertRemoved(taken)
+                self.assertEqual(self.seq.curves["cam"][at - taken], 5.0)
+                self.assertPlaysTheSame()
+
+    def test_an_unlisted_key_on_the_start_is_kept(self):
+        """Across a gap the start is B's own to repaint, unless another
+        object is keyed there: then the content lands a frame after it."""
+        self.scene(10, cam={0.0: 0.0, 20.0: 5.0, 80.0: 9.0})
+        self.assertEqual(self.remove(30), (0.0, -9.0))
+        self.assertEqual(self.seq.curves["cam"][20.0], 5.0)
+        self.assertPlaysTheSame()
+
+    def test_a_flat_bake_is_no_obstacle(self):
+        """A proxy keyed on every other frame at one value plays nothing: the
+        room's keys of it go, and it still holds its value."""
+        for gap in self.GAPS:
+            with self.subTest(gap=gap):
+                self.scene(gap, proxy={float(t): 3.0 for t in range(0, 81, 2)})
+                self.assertEqual(self.remove(30), (0.0, -10.0))
+                self.assertPlaysTheSame()
+
+    def test_an_object_keyed_only_in_the_room_keeps_its_pose(self):
+        for gap in self.GAPS:
+            with self.subTest(gap=gap):
+                self.scene(gap, prop={15.0 + gap: 3.0})
+                self.assertEqual(self.remove(30), (0.0, -10.0))
+                self.assertEqual(set(self.seq.curves["prop"].values()), {3.0})
+
+    def test_the_gap_before_the_shot_is_left_alone(self):
+        """A's lead-out keyed in the gap stays on its frames, and nothing the
+        room held rides out into it."""
+        self.scene(10, opens=6.0)
+        self.seq.curves["rig"][14.0] = 7.0
+        self.assertEqual(self.remove(30), (0.0, -10.0))
+        self.assertEqual(
+            {t: v for t, v in self.seq.curves["rig"].items() if 10 <= t <= 20},
+            {10.0: 4.0, 14.0: 7.0, 20.0: 6.0},
+        )
+        self.assertPlaysTheSame()
+
+    def test_a_start_pin_is_replaced_by_the_content(self):
+        """The system's own sample on B's start holds no room, and goes once
+        the content is on the start."""
+        self.scene(10, opens=6.0)
+        self.seq.curves["rig"][20.0] = 4.0
+        self.seq.ledger.record_key("rig", 20.0, self.sid("B"), "start")
+        self.assertEqual(self.remove(30), (0.0, -10.0))
+        self.assertEqual(self.seq.curves["rig"][20.0], 6.0)
+        self.assertFalse(self.seq.ledger.owns_key("rig", 20.0))
+        self.assertPlaysTheSame()
+
+    def test_a_take_stays_on_its_content(self):
+        for gap in self.GAPS:
+            with self.subTest(gap=gap):
+                self.scene(gap)
+                sid = self.sid("B")
+                self.seq.store.set_takes(sid, [("Open", 25 + gap, 35 + gap)])
+                self.remove(4)
+                (take,) = self.seq.store.take_records(self.seq.shot_by_id(sid))
+                self.assertEqual((take["start"], take["end"]), (11, 21))
+
+    def test_the_first_shot_leaves_its_lead_in(self):
+        self.scene(10)
+        self.seq.store.remove_shot(self.sid("A"))
+        self.assertEqual(self.remove(30), (0.0, -10.0))
+        self.assertBounds(("B", 20, 40), ("C", 50, 70))
+        self.assertEqual(sorted(self.seq.curves["rig"])[:3], [0.0, 10.0, 20.0])
+
+
+class TestAShrinkGivesUpOnlyEmptyFrames(_SequencerTest):
+    """An edge moving in (a trim, a plain drag, room taken off a tail) gives up
+    frames nothing plays in, whoever is keyed there, and what follows closes on
+    the new bound.
+
+    Bug: the start of a flush shot was read as its content, though that frame
+    is the shot before's closing pose, so Trim head took nothing.  And the
+    keys of an object the shot does not list were not read at all: one on the
+    end met the gap's next key on one frame (the hosts refused the edit), and
+    any other was left among the next shot's.
+
+    A [0, 50], B [50 + gap, 100 + gap], C after the same gap; ``rig`` is
+    listed by all three."""
+
+    SEQUENCER = _KeyedScene
+    #: what each edit asks of B: ``(edge, call)``
+    TAIL = {
+        "trim": lambda seq, sid: seq.trim_shot_to_content(sid, edge="trailing"),
+        "drag": lambda seq, sid: seq.resize_shot_bounds(
+            sid, seq.shot_by_id(sid).start, seq.shot_by_id(sid).end - 40
+        ),
+        "space": lambda seq, sid: seq.add_shot_space(sid, -40, edge="trailing"),
+    }
+    HEAD = {
+        "trim": lambda seq, sid: seq.trim_shot_to_content(sid, edge="leading"),
+        "drag": lambda seq, sid: seq.resize_shot_bounds(
+            sid, seq.shot_by_id(sid).start + 40, seq.shot_by_id(sid).end
+        ),
+    }
+
+    def scene(self, gap, stepped=(), rig=None, **unlisted):
+        """B's own content plays from 20 to 30 frames into it, unless *rig*."""
+        self.seq = self.SEQUENCER()
+        self.seq.stepped = stepped
+        b, c = 50 + gap, 100 + 2 * gap
+        self.b = b
+        self.seq.curves = {
+            "rig": dict(
+                rig
+                or {
+                    10.0: 0.0,
+                    50.0: 4.0,
+                    b + 20.0: 4.0,
+                    b + 30.0: 9.0,
+                    c + 10.0: 9.0,
+                    c + 20.0: 2.0,
+                }
+            ),
+            **unlisted,
+        }
+        for name, start in (("A", 0), ("B", b), ("C", c)):
+            self.seq.define_shot(name, start, start + 50, objects=["rig"])
+        self.was = self.plays(gap)
+
+    def plays(self, gap):
+        """``{(shot, object, frame of the shot): pose}``, before any edit."""
+        return {
+            (name, obj, off): self.seq.play(obj, i * (50 + gap) + off)
+            for i, name in enumerate("ABC")
+            for obj in self.seq.curves
+            for off in range(51)
+        }
+
+    def assertPlaysTheSame(self, edge):
+        """Every shot, on the frames it kept; a flush shot's first frame is
+        the shot before's."""
+        shots = self.seq.sorted_shots()
+        for i, shot in enumerate(shots):
+            gone = 50 - int(shot.end - shot.start) if edge == "head" else 0
+            flush = i and shots[i - 1].end == shot.start
+            for obj in self.seq.curves:
+                for off in range(1 if flush else 0, int(shot.end - shot.start) + 1):
+                    self.assertAlmostEqual(
+                        self.seq.play(obj, shot.start + off),
+                        self.was[shot.name, obj, gone + off],
+                        5,
+                        (shot.name, obj, off),
+                    )
+
+    def animated(self, obj, lo, hi):
+        """The animator's keys of *obj* in there: ``{frame: pose}``."""
+        times = self.seq._animator_times_in(obj, None, (lo, hi))
+        return {t: self.seq.curves[obj][t] for t in times}
+
+    def each(self, calls, *gaps):
+        """``(gap, edit, subTest)`` for every edit of *calls* at every gap."""
+        return [
+            (gap, lambda c=c: c(self.seq, self.sid("B")), self.subTest(gap=gap, how=h))
+            for gap in gaps
+            for h, c in calls.items()
+        ]
+
+    def test_a_flush_heads_room_goes(self):
+        """The seam's one key is A's closing pose, which B only holds."""
+        for gap, edit, sub in self.each(self.HEAD, 0, 10):
+            with sub:
+                self.scene(gap)
+                edit()
+                self.assertBounds(
+                    ("A", 20, 70),
+                    ("B", 70 + gap, 100 + gap),
+                    ("C", 100 + 2 * gap, 150 + 2 * gap),
+                )
+                self.assertPlaysTheSame("head")
+
+    def test_a_flush_head_opening_on_another_pose_keeps_its_cut(self):
+        """The closing rule: one frame holds one pose, so A ends a frame
+        before B's first where the two differ."""
+        rig = {10.0: 0.0, 50.0: 4.0, 70.0: 6.0, 80.0: 9.0, 110.0: 9.0, 120.0: 2.0}
+        for _gap, edit, sub in self.each(self.HEAD, 0):
+            with sub:
+                self.scene(0, stepped=("rig",), rig=rig)
+                edit()
+                self.assertBounds(("A", 19, 69), ("B", 70, 100), ("C", 100, 150))
+                self.assertPlaysTheSame("head")
+
+    def test_motion_from_the_seam_is_content(self):
+        rig = {10.0: 0.0, 50.0: 4.0, 80.0: 9.0, 110.0: 9.0, 120.0: 2.0}
+        for _gap, edit, sub in self.each(self.HEAD, 0):
+            with sub:
+                self.scene(0, rig=rig)
+                edit()
+                self.assertBounds(("A", 0, 50), ("B", 50, 100), ("C", 100, 150))
+
+    def test_a_key_that_only_holds_on_the_end_opens_the_gap(self):
+        """An object B does not list, still through B: its key on the end is
+        the pose the gap opens on, and goes along to the new end."""
+        for gap, edit, sub in self.each(self.TAIL, 10):
+            with sub:
+                for stepped in ((), ("lamp",)):
+                    self.scene(gap, stepped, lamp={110.0: 1.0, 113.0: 3.0, 140.0: 5.0})
+                    edit()
+                    self.assertBounds(("A", 0, 50), ("B", 60, 90), ("C", 100, 150))
+                    self.assertPlaysTheSame("tail")
+                    self.assertEqual(
+                        self.animated("lamp", 0, 200),
+                        {90.0: 1.0, 93.0: 3.0, 120.0: 5.0},
+                    )
+
+    def test_a_key_that_only_holds_on_the_start_closes_the_gap(self):
+        for gap, edit, sub in self.each(self.HEAD, 10):
+            with sub:
+                for stepped in ((), ("lamp",)):
+                    self.scene(gap, stepped, lamp={20.0: 5.0, 57.0: 3.0, 60.0: 1.0})
+                    edit()
+                    self.assertBounds(("A", 20, 70), ("B", 80, 110), ("C", 120, 170))
+                    self.assertPlaysTheSame("head")
+                    self.assertEqual(
+                        self.animated("lamp", 70.5, 200),
+                        {77.0: 3.0, 80.0: 1.0},
+                    )
+
+    def test_a_tail_stops_where_another_object_still_plays(self):
+        for gap, edit, sub in self.each(self.TAIL, 0, 10):
+            with sub:
+                b = 50.0 + gap
+                self.scene(
+                    gap,
+                    cam={b + 5: 0.0, b + 35: 7.0, b + 40: 7.0, b + 95 + gap: 1.0},
+                    stepped=("cam",),
+                )
+                with self.assertLogs("pythontk", "INFO") as said:
+                    edit()
+                self.assertIn("cam", "".join(said.output))
+                self.assertEqual(self.seq.shot_by_name("B").end, b + 35)
+                self.assertPlaysTheSame("tail")
+
+    def test_a_head_stops_where_another_object_plays(self):
+        """A held change at its key; a moving one where it starts from."""
+        for stepped, at in ((("cam",), 12), ((), 6)):
+            for gap, edit, sub in self.each(self.HEAD, 0, 10):
+                with sub:
+                    b = 50.0 + gap
+                    self.scene(gap, stepped, cam={b + 6: 0.0, b + 12: 7.0, b + 70: 1.0})
+                    edit()
+                    self.assertEqual(self.seq.shot_by_name("B").start, b + at)
+                    self.assertPlaysTheSame("head")
+
+    def test_a_fit_still_grows_over_the_keys_before_the_first_shot(self):
+        """Read past the start only where the content opens on it."""
+        self.scene(0, rig={5.0: 0.0, 40.0: 4.0, 80.0: 9.0})
+        self.seq.shot_by_name("A").start = 20.0
+        self.seq._key_extent = lambda *a, **k: (40.0, 40.0, 5.0, None, [])
+        self.seq.collect_shot_sequences = lambda sid: []
+        self.seq.fit_shot_to_content(self.sid("A"), mode="fit", edge="leading")
+        self.assertEqual(self.seq.shot_by_name("A").start, 5)
+
+    def test_another_objects_opening_pose_is_content(self):
+        """Held from the start's own key, then changed: across a gap that pose
+        is the shot's, as a member's is; on a flush seam it is A's."""
+        for gap, at in ((0, 9), (10, 0)):
+            for how, call in self.HEAD.items():
+                with self.subTest(gap=gap, how=how):
+                    b = 50.0 + gap
+                    self.scene(gap, ("cam",), cam={10.0: 5.0, b: 1.0, b + 9: 8.0})
+                    call(self.seq, self.sid("B"))
+                    self.assertEqual(self.seq.shot_by_name("B").start, b + at)
+                    self.assertPlaysTheSame("head")
+
+    def test_a_still_objects_keys_leave_with_the_frames(self):
+        """A pose keyed only in the frames given up is still played."""
+        for gap, edit, sub in self.each(self.TAIL, 0, 10):
+            with sub:
+                b = 50.0 + gap
+                self.scene(gap, ("prop",), prop={b + 40: 3.0, b + 45: 3.0, b + 80: 8.0})
+                edit()
+                self.assertEqual(self.seq.shot_by_name("B").end, b + 30)
+                self.assertPlaysTheSame("tail")
+
+    def test_motion_between_two_equal_keys_is_not_empty(self):
+        """Bug: the keys alone were compared, so a bounce between two of one
+        pose read as a hold, and was cut."""
+        for calls, first, bound in ((self.TAIL, 33, 44), (self.HEAD, 6, 6)):
+            for gap, edit, sub in self.each(calls, 0, 10):
+                with sub:
+                    b = 50.0 + gap
+                    keys = {b + first: 2.0, b + first + 5: 2.0, b + first + 11: 2.0}
+                    self.scene(gap, ball=keys)
+                    self.seq.waves = {"ball": 3.0}
+                    self.was = self.plays(gap)
+                    edit()
+                    shot = self.seq.shot_by_name("B")
+                    head = calls is self.HEAD
+                    self.assertEqual(shot.start if head else shot.end, b + bound)
+                    self.assertPlaysTheSame("head" if head else "tail")
+
+    def test_a_drag_stops_at_a_sound(self):
+        """As the trim does.  Bug: the later shots ripple from the new bound,
+        so a clip the edge passed moved inside its own shot, or lost its
+        start.  Music that runs on past both sides holds nothing."""
+        for gap, clip, tail, head in (
+            (10, (75, 97), 97, 75),
+            (10, (0, 400), 90, 80),
+            (10, (105, 130), 110, 80),
+            (10, (40, 64), 90, 60),
+            (0, (40, 50), 80, 70),
+        ):
+            for calls, bound in ((self.TAIL, tail), (self.HEAD, head)):
+                with self.subTest(gap=gap, clip=clip, head=calls is self.HEAD):
+                    self.scene(gap)
+                    self.seq._collect_audio_sequences = lambda lo, hi, c=clip: [
+                        {"kind": "audio", "obj": "vo", "start": c[0], "end": c[1]}
+                        for _ in range(c[0] <= hi and c[1] >= lo)
+                    ]
+                    calls["drag"](self.seq, self.sid("B"))
+                    shot = self.seq.shot_by_name("B")
+                    self.assertEqual(shot.end if calls is self.TAIL else shot.start, bound)
+
+    def test_an_edge_no_shot_is_beyond_stops_at_the_shots_own_content(self):
+        """Nothing lands on the frames before the first shot, or after the
+        last, so what another object plays there is not lost."""
+        cam = {3.0: 0.0, 40.0: 5.0, 125.0: 1.0, 165.0: 8.0}
+        self.scene(10, cam=cam)
+        self.assertEqual(self.seq.content_end(self.sid("C")), 140)
+        self.TAIL["trim"](self.seq, self.sid("C"))
+        self.HEAD["trim"](self.seq, self.sid("A"))
+        self.assertBounds(("A", 10, 50), ("B", 60, 110), ("C", 120, 140))
+        self.assertEqual({t: self.seq.curves["cam"][t] for t in cam}, cam)
+
+    def test_a_host_that_reads_no_curves_has_none_cut(self):
+        """An older host answers the new read with nothing: none is deleted."""
+        self.scene(10, lamp={95.0: 1.0, 100.0: 1.0})
+        self.seq._curves_keyed_in = lambda objects, window: []
+        self.TAIL["trim"](self.seq, self.sid("B"))
+        self.assertEqual(len(self.animated("lamp", 0, 200)), 2)
+
+    def test_the_used_end_is_where_the_trim_puts_it(self):
+        """Assess reports the tail a trim takes, no more."""
+        self.scene(10, ("cam",), cam={65.0: 0.0, 95.0: 7.0, 150.0: 1.0})
+        self.assertEqual(self.seq.content_end(self.sid("B")), 95)
+        self.TAIL["trim"](self.seq, self.sid("B"))
+        self.assertEqual(self.seq.shot_by_name("B").end, 95)
 
 
 class TestHookContract(_SequencerTest):
@@ -761,24 +3129,41 @@ class TestHookContract(_SequencerTest):
             _Recording.from_dict(self.seq.to_dict()).store, _SceneStore
         )
 
-    def test_whole_shot_move_reaches_content_audio_and_holds(self):
+    def test_a_slide_to_a_part_of_a_frame(self):
+        """It lands on a frame; one that rounds back onto the shot's own start
+        moves nothing (Maya rippled the part of a frame)."""
+        self.seq.store.snap_whole_frames = True
         self.seq.calls.clear()
-        self.seq._move_shot_content(self.seq.shot_by_name("B"), 18)
-        self.assertEqual(
-            self.seq.calls,
-            [
-                ("reconcile_boundaries",),
-                ("move_content", ["a", "b", "c", "stray"], 15.0, 35.0, 3.0),
-                ("shift_audio", 15.0, 30.0, 3.0),
-                ("finish",),
-            ],
-        )
-        self.assertBounds(("A", 1, 10), ("B", 18, 33), ("C", 35, 50))
+        self.assertEqual(self.seq.slide_shot(self.sid("B"), 15.3), 15)
+        self.assertEqual(self.names(), [])
+        self.assertEqual(self.seq.slide_shot(self.sid("B"), 17.6), 18)
+        self.assertBounds(("A", 1, 10), ("B", 18, 33), ("C", 38, 53))
+
+    def test_a_slide_is_one_plan(self):
+        """Bug (2026-12-29): a slide moved its ripple, then its shot: a key the
+        two sides of a seam share a segment with stood for a moment another
+        length from it, and a handle beside it turned (Blender)."""
+        for start, direction, bounds in (
+            (18, None, (("A", 1, 10), ("B", 18, 33), ("C", 35, 50))),
+            (16, "downstream", (("A", 1, 10), ("B", 16, 31), ("C", 33, 48))),
+            (18, "upstream", (("A", 3, 12), ("B", 18, 33), ("C", 33, 48))),
+        ):
+            with self.subTest(direction=direction):
+                self.seq.calls.clear()
+                self.seq.slide_shot(self.sid("B"), start, direction, _enforce=False)
+                self.assertEqual(self.names().count("apply_plan"), 1)
+                self.assertNotIn("move_content", self.names())
+                self.assertBounds(*bounds)
 
     def test_gap_holds_are_enforced_with_a_scene(self):
         self.seq.calls.clear()
         self.seq.reconcile_system_edits()
         self.assertEqual(self.names(), ["seams", "release", "hold"])
+
+    def test_respace_without_a_shot(self):
+        seq = _Recording()
+        seq.respace(gap=2)
+        self.assertEqual(seq.sorted_shots(), [])
 
     def test_respace_asks_for_gap_retiming(self):
         self.seq.calls.clear()
@@ -807,22 +3192,21 @@ class TestHookContract(_SequencerTest):
             self.assertEqual(batch, [("batch", "enter"), ("batch", "exit")])
 
     def test_sequence_moves_dispatch_by_kind(self):
+        """A run's keys are copied (a move then takes the originals out); a sound
+        is one placement, and moves."""
         self.seq.calls.clear()
-        self.seq._move_sequence(
-            {"kind": "anim", "obj": "b", "start": 15, "end": 20}, 17
-        )
-        self.seq._move_sequence(
-            {"kind": "audio", "obj": "trk", "start": 15, "end": 20}, 12
-        )
-        self.seq._move_sequence(
-            {"kind": "anim", "obj": "b", "attr": "tx", "start": 15, "end": 20}, 16
-        )
+        runs = [
+            {"kind": "anim", "obj": "b", "start": 15, "end": 20},
+            {"kind": "anim", "obj": "b", "attr": "tx", "start": 16, "end": 20},
+            {"kind": "audio", "obj": "trk", "start": 17, "end": 20},
+        ]
+        self.seq.move_sequences_to_shot(runs, self.sid("C"))
         self.assertEqual(
-            self.seq.calls,
+            [c for c in self.seq.calls if c[0] in ("copy_attr", "move_attr", "move_audio")],
             [
-                ("move_attr", "b", None, 2, (15, 20)),
-                ("move_audio", "trk", -3),
-                ("move_attr", "b", "tx", 1, (15, 20)),
+                ("copy_attr", "b", None, 20.0, (15, 20)),
+                ("copy_attr", "b", "tx", 20.0, (16, 20)),
+                ("move_audio", "trk", 20.0),
             ],
         )
 
@@ -878,8 +3262,10 @@ class TestHookContract(_SequencerTest):
         seq.move_sequences_to_shot(
             [{"kind": "anim", "obj": "p", "start": 0.0, "end": 50.0}], q
         )
-        moves = [c for c in seq.calls if c[0] == "move_attr"]
-        self.assertEqual(moves, [("move_attr", "p", None, 50.0, (0.0, 40.0))])
+        sent = [c for c in seq.calls if c[0] == "copy_attr"]
+        # (Q stands a frame clear of P while it lands, and closes up after.)
+        self.assertEqual(sent, [("copy_attr", "p", None, 51.0, (0.0, 40.0))])
+        self.assertEqual(seq.shot_by_id(q).start, 50.0)
 
     def test_markers_are_not_sequences(self):
         b = self.sid("B")
@@ -889,7 +3275,7 @@ class TestHookContract(_SequencerTest):
 
 class TestGapHoldPins(_SequencerTest):
     """A gap hold stops where the next shot starts: before any hold is written
-    that shot's start is pinned through the ``_pin_bound_keys`` hook.
+    that shot's start is pinned (``_pin_bound_keys``).
 
     Bug (BACKLOG 2026-10-04, measured in a fresh Blender 5.1 and mayapy): the
     hold steps the last key before the next shot, and with no key ON that
@@ -986,8 +3372,8 @@ class TestGapHoldPinsKeepNoMemory(_SequencerTest):
     stale whenever the keys changed by any path but the sequencer's own: an
     undo put the curve back without its pin while the memo still called the
     seam settled, and the next edit held the gap on past the next shot's
-    start.  The cost is the DCC hook's to keep low where there is nothing to
-    write (mayatk ``_pinnable_frames``, blendertk ``_pinnable``).
+    start.  The cost is the ``_insert_pins`` hook's to keep low where there is
+    nothing to write (mayatk ``_pinnable_frames``, blendertk ``_pinnable``).
     """
 
     SEQUENCER = _Recording
@@ -1055,15 +3441,11 @@ class TestRespaceHoldsTailsFirst(_SequencerTest):
 
 class _SeamScene(_Recording):
     """Records which contiguous seams each whole-shot move leaves open --
-    through the plan writer as a DCC's does, and the pivot mover."""
+    through the plan writer, as a DCC's does."""
 
     def _apply_plan(self, plan, retime_gaps=False):
         self.calls.append(("opened", self._opened_seams(plan)))
         super()._apply_plan(plan, retime_gaps)
-
-    def _reconcile_boundaries(self, plan):
-        self.calls.append(("opened", self._opened_seams(plan)))
-        return super()._reconcile_boundaries(plan)
 
 
 class TestPendingBounds(_SequencerTest):
@@ -1170,7 +3552,7 @@ class _VacateScene(_Recording):
         self.calls.append(("cut", shot_id))
         return 0
 
-    def _pin_bound_poses(self, objects, window, pins, attr=None, crossing=False):
+    def _pin_bound_poses(self, objects, window, pins, attr=None, **_):
         self.calls.append(("pose_pins", sorted(objects), window, pins, attr))
         return 0
 
@@ -1200,10 +3582,6 @@ class _ClashScene(_Recording):
             starts = {s.name for s in self.store.shots if abs(s.start - b) < 1e-6}
             out.append(any((x, y) in self.clashing for x in ends for y in starts))
         return out
-
-    def copy_attribute_keys(self, obj, attr, delta, times=None, window=None):
-        self.calls.append(("copy_attr", obj, attr, delta, window))
-        return 1
 
 
 class TestAClosingSeamStaysOneFrameApartWhereItsPosesDiffer(_SequencerTest):
@@ -1309,12 +3687,9 @@ class TestAClosingSeamStaysOneFrameApartWhereItsPosesDiffer(_SequencerTest):
         self.seq.set_shot_edge(self.sid("C"), new_start=30, push=True)
         self.assertBounds(("A", 1, 15), ("B", 15, 30), ("C", 30, 50))
 
-    @unittest.expectedFailure  # BACKLOG 2026-11-01: the retime asks no pose
     def test_a_shift_edge_stops_a_frame_short_where_the_poses_differ(self):
-        """A Shift edge (the retime) closing a gap onto another pose lands
-        flush: Maya then holds the retimed opening key 1.7e-7 of a frame after
-        the closing one (``mayatk/tests/temp_tests/shift_edge_stacks_key.py``,
-        measured 2026-11-01)."""
+        """Bug (2026-11-01): it landed flush, and the retimed opening key on the
+        closing one, or in Maya 1.7e-7 of a frame after it."""
         self.seq.clashing = {("A", "B"), ("B", "C")}
         self.seq.set_shot_edge(self.sid("A"), new_end=15, scale=True)
         self.seq.set_shot_edge(self.sid("C"), new_start=30, scale=True)
@@ -1339,81 +3714,37 @@ class TestAClosingSeamStaysOneFrameApartWhereItsPosesDiffer(_SequencerTest):
         self.assertIn("clash_check", [c[0] for c in self.seq.calls])
 
 
-class TestMoveToShotCopiesASharedSample(unittest.TestCase):
-    """Move to Shot copies, not carries, a run's sample on a FLUSH seam of
-    its shot: it is the neighbor's pose too (the fencepost gives the shot
-    before the shared frame).  Bug (2026-10-11, a production scene at gap 0):
-    "B12"'s last run opened on B11's end, the curve's first key; carried
-    away, every shot before played the new first key's extrapolation --
-    SOLENOID 4.85 off over 1734 frames."""
+class TestAHeadLanding(_SequencerTest):
+    """A run from before the destination lands on its first frame (maintainer
+    2026-09-23), a frame after the shot before where that one closes on another
+    pose (the closing rule, 2026-10-11)."""
 
-    def setUp(self):
-        self._prefs_tmp = tempfile.mkdtemp(prefix="shot_sequencer_prefs_")
-        ShotStore._prefs_dir_override = self._prefs_tmp
-        ShotStore._active = None
-        ShotStore._persistence = None
+    SEQUENCER = _ClashScene
+
+    def send(self):
         self.seq = _ClashScene()
-        for name, (start, end) in zip(
-            "PQRS", ((0, 50), (50, 100), (100, 150), (160, 200))
-        ):
+        for name, (start, end) in zip("PQR", ((0, 50), (50, 100), (100, 150))):
             self.seq.define_shot(name, start, end, objects=[name.lower()])
-
-    def tearDown(self):
-        ShotStore._prefs_dir_override = None
-        ShotStore._active = None
-        shutil.rmtree(self._prefs_tmp, ignore_errors=True)
-
-    def _send(self, run, dest):
-        self.seq.times = [run["start"], run["end"]]
-        self.seq.move_sequences_to_shot([run], self.seq.shot_by_name(dest).shot_id)
-        return [c for c in self.seq.calls if c[0] == "copy_attr"]
-
-    def test_a_run_opening_on_a_flush_start_leaves_a_copy(self):
-        got = self._send({"kind": "anim", "obj": "q", "start": 50.0, "end": 80.0}, "S")
-        # Landed at S's start (nothing of q's there): the first key goes back.
-        self.assertEqual(got, [("copy_attr", "q", None, -110.0, (160.0, 160.0))])
-
-    def test_a_run_closing_on_a_flush_end_leaves_a_copy(self):
-        got = self._send({"kind": "anim", "obj": "q", "start": 70.0, "end": 100.0}, "S")
-        self.assertEqual(got, [("copy_attr", "q", None, -90.0, (190.0, 190.0))])
-
-    def test_a_run_off_the_seams_is_carried_whole(self):
-        got = self._send({"kind": "anim", "obj": "q", "start": 60.0, "end": 80.0}, "S")
-        self.assertEqual(got, [])
-
-    def test_a_head_landing_keeps_a_frame_where_the_poses_differ(self):
-        """P's run lands in front of Q, flush behind P: the block owns Q's
-        start (maintainer 2026-09-23), a frame after P's end where P closes
-        on a different pose (the closing rule, 2026-10-11)."""
-        self.seq.differ = {(50.0, 10.0)}  # P's end vs the block's first key
         self.seq.times = [10.0, 30.0]
-        self.seq.move_sequences_to_shot(
-            [{"kind": "anim", "obj": "p", "start": 10.0, "end": 30.0}],
-            self.seq.shot_by_name("Q").shot_id,
-        )
-        q = self.seq.shot_by_name("Q")
-        self.assertEqual((q.start, q.end), (51.0, 101.0))
-        moved = [c for c in self.seq.calls if c[0] == "move_attr" and c[1] == "p"]
-        self.assertEqual(moved[-1][3], 41.0, "the block lands on Q's new start")
+        run = {"kind": "anim", "obj": "p", "start": 10.0, "end": 30.0}
+        return lambda: self.seq.move_sequences_to_shot([run], self.sid("Q"))
 
-    def test_a_head_landing_is_flush_where_the_poses_agree(self):
-        self.seq.times = [10.0, 30.0]
-        self.seq.move_sequences_to_shot(
-            [{"kind": "anim", "obj": "p", "start": 10.0, "end": 30.0}],
-            self.seq.shot_by_name("Q").shot_id,
-        )
-        self.assertEqual(self.seq.shot_by_name("Q").start, 50.0)
+    def test_it_keeps_a_frame_where_the_poses_differ(self):
+        send = self.send()
+        self.seq.differ = {(50.0, 51.0)}  # P's end vs the block, a frame clear
+        send()
+        self.assertBounds(("P", 0, 50), ("Q", 51, 101), ("R", 101, 151))
+        self.assertIn(("copy_attr", "p", None, 41.0, (10.0, 30.0)), self.seq.calls)
 
-    def test_the_destinations_own_seam_is_the_move_s_to_edit(self):
-        """Q's run ending on R's start, sent INTO R: R takes it."""
-        got = self._send({"kind": "anim", "obj": "q", "start": 70.0, "end": 100.0}, "R")
-        self.assertEqual(got, [])
+    def test_it_is_flush_where_the_poses_agree(self):
+        self.send()()
+        self.assertBounds(("P", 0, 50), ("Q", 50, 100), ("R", 100, 150))
 
 
 class _ShrinkScene(_ClashScene):
     """A clash scene that records its pose pins too."""
 
-    def _pin_bound_poses(self, objects, window, pins, attr=None, crossing=False):
+    def _pin_bound_poses(self, objects, window, pins, attr=None, crossing=False, **_):
         self.calls.append(("pose_pins", window, pins, crossing))
         return 0
 
@@ -1518,7 +3849,7 @@ class TestContentLeavingAShotKeepsItsNeighboursPoses(_SequencerTest):
                     "pose_pins",
                     ["a", "b", "c", "stray"],  # every curve the closing re-times
                     (14.999, 34.999),  # the cut's window: 35 is C's
-                    [(10.0, a, "end"), (35.0, c, "start")],
+                    [(35.0, c, "start"), (10.0, a, "end")],
                     None,
                 ),
                 ("cut", b),
@@ -1529,24 +3860,6 @@ class TestContentLeavingAShotKeepsItsNeighboursPoses(_SequencerTest):
         self.seq.calls.clear()
         self.seq.delete_shot(self.sid("B"), delete_contents=False)
         self.assertEqual(self.pins(), [])
-
-    def test_a_retime_pins_its_flush_seams_first(self):
-        """A Shift retime holds what a FLUSH neighbor plays on the moved
-        edge: every content curve is pinned on that seam (keyless crossings
-        too), claimed as the earlier shot's end, before anything moves
-        (BACKLOG 2026-10-11: keyless, the next shot opened 0.08 off)."""
-        b = self.seq.shot_by_name("B")
-        b.start, b.end = 10.0, 35.0  # A|B and B|C flush
-        self.seq.calls.clear()
-        self.seq.resize_shot(self.sid("B"), 5, 40)
-        pins = [p[3] for p in self.pins()]
-        self.assertEqual(
-            pins, [[(35.0, self.sid("B"), "end")], [(10.0, self.sid("A"), "end")]]
-        )
-        first_move = next(
-            i for i, x in enumerate(self.seq.calls) if x[0] in ("apply_plan", "cut")
-        )
-        self.assertLess(self.seq.calls.index(self.pins()[-1]), first_move)
 
     def test_a_delete_pins_its_flush_neighbours_too(self):
         """At gap 0 the bounds a deleted shot shares are its neighbors' once
@@ -1561,7 +3874,7 @@ class TestContentLeavingAShotKeepsItsNeighboursPoses(_SequencerTest):
         seq.delete_shot(q)
         calls = [c for c in seq.calls if c[0] in ("pose_pins", "cut")]
         self.assertEqual([c[0] for c in calls], ["pose_pins", "cut"])
-        self.assertEqual(calls[0][3], [(50.0, p, "end"), (100.0, r, "start")])
+        self.assertEqual(calls[0][3], [(100.0, r, "start"), (50.0, p, "end")])
 
     def test_a_next_shot_one_gap_away_is_pinned_whatever_closes(self):
         seq = _VacateScene()
@@ -1572,36 +3885,27 @@ class TestContentLeavingAShotKeepsItsNeighboursPoses(_SequencerTest):
         seq.delete_shot(q)
         self.assertEqual(
             [c[3] for c in seq.calls if c[0] == "pose_pins"],
-            [[(50.0, p, "end"), (110.0, r, "start")]],
+            [[(110.0, r, "start"), (50.0, p, "end")]],
         )
 
-    def test_move_to_shot_pins_the_source_neighbour_that_is_not_the_destination(
-        self,
-    ):
+    def test_move_to_shot_pins_the_poses_the_run_gives_the_shots_beside_it(self):
         a, c = self.sid("A"), self.sid("C")
         self.seq.calls.clear()
         self.seq.move_sequences_to_shot(
             [{"kind": "anim", "obj": "b", "start": 17.0, "end": 28.0}], a
         )
-        pins = [x for x in self.seq.calls if x[0] == "pose_pins"]
-        self.assertEqual(
-            pins,
-            [("pose_pins", ["b"], (16.999, 28.001), [(35.0, c, "start")], None)],
-        )
-        first_move = next(
-            i
-            for i, x in enumerate(self.seq.calls)
-            if x[0] in ("move_attr", "apply_plan")
-        )
-        self.assertLess(self.seq.calls.index(pins[0]), first_move)
+        beside = [(10.0, a, "end"), (35.0, c, "start")]
+        pins = ("pose_pins", ["b"], (16.999, 28.001), beside, None)
+        writes = [x[0] for x in self.seq.calls].index
+        self.assertLess(self.seq.calls.index(pins), writes("apply_plan"))
+        self.assertLess(self.seq.calls.index(pins), writes("copy_attr"))
 
-    def test_a_copy_leaves_its_source_and_pins_nothing(self):
+    def test_a_copy_leaves_its_source_as_it_is(self):
         self.seq.calls.clear()
-        self.seq.copy_sequences_to_shot(
-            [{"kind": "anim", "obj": "b", "start": 17.0, "end": 28.0}],
-            self.sid("A"),
-        )
-        self.assertFalse([x for x in self.seq.calls if x[0] in ("pose_pins", "freeze")])
+        run = {"kind": "anim", "obj": "b", "start": 17.0, "end": 28.0}
+        self.seq.copy_sequences_to_shot([run], self.sid("A"))
+        done = [x for x in self.seq.calls if x[0] in ("pose_pins", "freeze")]
+        self.assertEqual([x for x in done if x[1] == ["b"]], [], "nothing leaves")
 
     def test_move_to_shot_holds_what_the_run_leaves_behind_first(self):
         """The keys a run leaves in its source keep the slopes they play
@@ -1616,7 +3920,7 @@ class TestContentLeavingAShotKeepsItsNeighboursPoses(_SequencerTest):
         first_move = next(
             i
             for i, x in enumerate(self.seq.calls)
-            if x[0] in ("move_attr", "apply_plan")
+            if x[0] in ("copy_attr", "apply_plan")
         )
         self.assertLess(self.seq.calls.index(frozen[0]), first_move)
 
@@ -1630,10 +3934,10 @@ class _PointClipScene(_Recording):
 
     def _point_clip_curves(self, obj, t, attr_name=None, shot=None, eps=1e-3):
         self.calls.append(("curves", obj, t, attr_name, shot and shot.name))
-        return list(self.mark_curves)
+        return [(f"{obj}.{curve}", curve) for curve in self.mark_curves]
 
-    def _move_point_key(self, obj, curve, old_time, new_time, eps=1e-3):
-        self.calls.append(("move_key", obj, curve, old_time, new_time))
+    def _shift_keys(self, key, curve, times, delta):
+        self.calls.append(("shift", key, curve, times, delta))
 
 
 class TestPointClipDrag(_SequencerTest):
@@ -1658,9 +3962,18 @@ class TestPointClipDrag(_SequencerTest):
             self.seq.calls,
             [
                 ("curves", "hold", 20.0, None, "B"),  # read in the shot it sits in
-                ("move_key", "hold", "tx", 20.0, 24.0),
-                ("move_key", "hold", "vis", 20.0, 24.0),
+                ("shift", "hold.tx", "tx", [20.0], 4.0),
+                ("shift", "hold.vis", "vis", [20.0], 4.0),
             ],
+        )
+
+    def test_a_behaviors_key_stays_where_its_build_put_it(self):
+        self.seq.mark_curves = ["tx", "vis"]
+        self.seq.ledger.record_authored("hold.tx", 20.0, 0, "fade", "hold")
+        self.seq.calls.clear()
+        self.seq.move_stepped_keys("hold", 20.0, 24.0)
+        self.assertEqual(
+            self.seq.calls[1:], [("shift", "hold.vis", "vis", [20.0], 4.0)]
         )
 
     def test_a_sub_row_clip_names_its_channel(self):
@@ -2027,19 +4340,11 @@ class TestShotEdgeMembers(_SequencerTest):
         self.assertEqual(self.objects("A"), ["a"])
 
 
-class _CopyScene(_Recording):
-    """Records the copy hook beside the move hooks."""
-
-    def copy_attribute_keys(self, obj, attr, delta, times=None, window=None):
-        self.calls.append(("copy_attr", obj, attr, delta, window))
-        return 0
-
-
 class TestCopySequences(_SequencerTest):
     """``copy_sequences_to_shot``: Move to Shot's placement, the keys copied --
     the source keeps its content and its members, and audio is not copied."""
 
-    SEQUENCER = _CopyScene
+    SEQUENCER = _Recording
 
     def test_a_copy_lands_where_a_move_would_and_leaves_the_source(self):
         a, c = self.sid("A"), self.sid("C")
@@ -2081,10 +4386,6 @@ class _ReplaceScene(_VacateScene):
             {"obj": obj, "start": shot.start + lo, "end": shot.start + hi}
             for obj, lo, hi in self.runs.get(shot_id, ())
         ]
-
-    def copy_attribute_keys(self, obj, attr, delta, times=None, window=None):
-        self.calls.append(("copy_attr", obj, attr, delta, window))
-        return 1
 
     def _cut_shot_content(self, shot_id):
         self.runs.pop(shot_id, None)
@@ -2130,7 +4431,8 @@ class TestCopyShotContent(_SequencerTest):
         self.seq.copy_shot_content(a, c)
         self.assertBounds(("A", 1, 10), ("B", 15, 30), ("C", 35, 44))
         self.assertEqual(
-            self.writes(), [("cut", c), ("copy_attr", "a", None, 34.0, (3, 9))]
+            # The whole shot: a hold it opens or closes on is copied too.
+            self.writes(), [("cut", c), ("copy_attr", "a", None, 34.0, (1, 10))]
         )
 
     def test_a_shot_cannot_replace_itself(self):
@@ -2286,14 +4588,8 @@ class TestTakesKeepTheirContent(_SequencerTest):
 
         from pythontk.core_utils.engines.shots import shot_sequencer
 
-        rides = {  # the whole shot and its content move together
-            "_move_shot_content",
-        }
         grows_end = {  # the start stays and the end only grows: every take stays inside
-            "_send_sequences_to_shot",
-        }
-        replaced = {  # the animation is replaced: the copied one's spans come with it (ShotStore.takes_over)
-            "copy_shot_content",
+            "_open_tail",
         }
         writers = set()
         tree = ast.parse(inspect.getsource(shot_sequencer.ShotSequencer))
@@ -2309,17 +4605,16 @@ class TestTakesKeepTheirContent(_SequencerTest):
                         for e in elts
                     ):
                         writers.add(method.name)
-        rebasing = writers - rides - grows_end - replaced
+        rebasing = writers - grows_end
         self.assertTrue(
-            rides | grows_end | replaced <= writers,
+            grows_end <= writers,
             "a listed method no longer writes a bound: drop it",
         )
-        for name in sorted(rebasing | replaced):
+        for name in sorted(rebasing):
             with self.subTest(name):
                 source = inspect.getsource(getattr(shot_sequencer.ShotSequencer, name))
-                needed = "takes_over" if name in replaced else "rebase_takes"
                 self.assertIn(
-                    needed,
+                    "rebase_takes",
                     source,
                     f"{name} writes a bound: rebase the takes, or list why not",
                 )

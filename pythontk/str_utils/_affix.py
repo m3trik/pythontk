@@ -84,8 +84,8 @@ class _StrAffixInternal:
 
             Compiling is not a test of intent: every plain string compiles, so
             gating on that alone made every literal suffix a global substring
-            match -- '_LOC' in the strip list turned 'ITA_LOCKHANDLE' into
-            'ITAKHANDLE'. A metacharacter is required first.
+            match -- '_LOC' in the strip list turned 'DOOR_LOCKHANDLE' into
+            'DOORKHANDLE'. A metacharacter is required first.
             """
             if not re.search(r"[.^$*+?{}\[\]\\|()]", pattern):
                 return False

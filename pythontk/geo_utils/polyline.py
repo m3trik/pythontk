@@ -22,6 +22,7 @@ import bisect
 import math
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple, Union
 
+from pythontk.geo_utils.polyline_fit import PolylineFit
 from pythontk.math_utils._math_utils import MathUtils
 
 Vec = Tuple[float, float, float]
@@ -525,6 +526,28 @@ class Polyline:
             smoothed_points.append(avg_point)
 
         return smoothed_points
+
+    @staticmethod
+    def fit(points: Sequence[Sequence[float]], smooth: float = 1.5, closed: bool = False) -> PolylineFit:
+        """The clean line a drawn, traced or sampled one was meant to be, in the plane.
+
+        Unlike :meth:`smooth`, which treats the whole line alike and rounds its corners off, it tells the
+        kinds of stretch apart: straight sides come out straight, slow curves and round corners smooth
+        without losing their radius, sharp corners sharp.
+
+        Parameters:
+            points: The line's places in order, (x, y) each. A closed line's first is not repeated.
+            smooth: How much is smoothed, in the points' own unit: about the width of the wobble to remove.
+            closed: Whether its end runs on into its start.
+
+        Returns:
+            (PolylineFit) ``places`` is the clean line, ``corners()`` the few corners and radii it is told by,
+            ``spans`` its straight sides and curves. Needs scipy.
+
+        Example:
+            ptk.Polyline.fit(contour, smooth=2, closed=True).places
+        """
+        return PolylineFit(points, smooth, closed)
 
     @staticmethod
     def simplify(points: Sequence[Sequence[float]], tolerance: float) -> List[int]:

@@ -11,6 +11,7 @@ host-free half and its seam: the axes and units a host declares, the lights it
 reads, and the nearest-hit walk.
 """
 
+import math
 import os
 import sys
 import unittest
@@ -98,6 +99,41 @@ class _BoxHost:
         return [float(c) for c in point]
 
 
+class _TurnedHost(_BoxHost):
+    """The same boxes with the whole scene turned *degrees* about the up axis."""
+
+    def __init__(self, boxes, degrees, lights=()):
+        self._cos, self._sin = math.cos(math.radians(degrees)), math.sin(math.radians(degrees))
+        super().__init__(boxes, [self.turned(p) for p in lights])
+
+    def turned(self, v, back=False):
+        sin = -self._sin if back else self._sin
+        return (v[0] * self._cos - v[1] * sin, v[0] * sin + v[1] * self._cos, v[2])
+
+    def bounds(self, nodes):
+        corners = [
+            self.turned((x[0], y[1], z[2]))
+            for n in nodes
+            for x in self._boxes[n][:2]
+            for y in self._boxes[n][:2]
+            for z in self._boxes[n][:2]
+        ]
+        return [[f(c[a] for c in corners) for a in range(3)] for f in (min, max)]
+
+    def rays(self, nodes):
+        host = self
+
+        class Turned(_BoxMesh):
+            def intersect(self, payload, origin, direction, far):
+                hit = super().intersect(payload, host.turned(origin, True), host.turned(direction, True), far)
+                return hit and (hit[0], host.turned(hit[1]), host.turned(hit[2]))
+
+        rays = ProbeRays(Turned())
+        for name in nodes:
+            rays.add(name, *self.bounds([name]), self._boxes[name])
+        return rays
+
+
 def _Placement(boxes, baked, unbaked=(), lights=(), sky=False, unit=1.0, host=None):
     """The one ProbePlacement over a fake box host."""
     host = host or _BoxHost(boxes, lights, sky, unit)
@@ -146,6 +182,89 @@ class TestProbePlacement(unittest.TestCase):
         self.assertEqual(site.hide, ["prop"])
         self.assertEqual(site.reason, "over what moves")
         self.assertNear(site.position, (-3.0, 1.5, 2.0), delta=1e-4)
+
+    def test_a_probe_between_a_wall_and_a_pipe_is_never_moved_through_the_wall(self):
+        """The pipe is the nearest surface and the wall is just behind: a nudge off the pipe went through the wall, and
+        the probe photographed the wall's back from outside the room: black, lent to every reflection in it."""
+        boxes = {
+            "room": ((-4.0, 0.0, 0.0), (4.0, 8.0, 4.0), True),
+            "pipe": ((-3.0, 0.16, 1.8), (3.0, 0.4, 2.2), False),
+            "part": ((-0.1, 0.05, 1.0), (0.1, 0.17, 1.2), False),
+        }
+        site = _Placement(boxes, ["room", "pipe"], ["part"], lights=[(0, 4, 3.9), (0, 0.1, 3.9)]).place()
+        self.assertGreater(site.position[1], 0.0, site)
+        self.assertEqual(site.open_faces, 0)
+
+    def test_a_probe_leaves_a_shut_cabinet_into_the_room_it_hangs_in(self):
+        """The cabinet's back is as near as its front, and past the back is the outside of the room."""
+        boxes = {
+            "room": ((-4.0, 0.0, 0.0), (4.0, 8.0, 4.0), True),
+            "cabinet": ((-0.6, 0.01, 1.4), (0.6, 0.5, 2.6), False),
+            "part": ((-0.1, 0.1, 1.9), (0.1, 0.3, 2.1), False),
+        }
+        site = _Placement(boxes, ["room", "cabinet"], ["part"], lights=[(0, 4, 3.9)]).place()
+        self.assertGreater(site.position[1], 0.5, site)
+        self.assertEqual(site.open_faces, 0)
+
+    def test_a_probe_leaves_a_shut_cabinet_into_the_room_however_the_room_is_turned(self):
+        """A room's box is square to the scene's axes: a room that is not reaches past its own walls with it, so a point
+        behind the wall still counted as in the room."""
+        boxes = {
+            "room": ((-4.0, 0.0, 0.0), (4.0, 8.0, 4.0), True),
+            "cabinet": ((-0.6, 0.01, 1.4), (0.6, 0.5, 2.6), False),
+            "part": ((-0.1, 0.1, 1.9), (0.1, 0.3, 2.1), False),
+        }
+        for degrees in (0, 15, 30, 45, 60, 135, 200):
+            with self.subTest(degrees=degrees):
+                host = _TurnedHost(boxes, degrees, [(0, 4, 3.9)])
+                site = ProbePlacement(["room", "cabinet"], ["part"], host).place()
+                at = host.turned(site.position, back=True)
+                for a in range(3):
+                    self.assertGreater(at[a], boxes["room"][0][a], (degrees, at, site))
+                    self.assertLess(at[a], boxes["room"][1][a], (degrees, at, site))
+
+    def test_one_thing_near_the_probe_does_not_hem_it_in(self):
+        """One flat thing under a meter away fills up to a third of the view on its own: no reason to walk off."""
+        ground = _box((40, 40, 0.1), (0, 0, -0.05))
+        room = ((-1.5, -1.5, 0.0), (1.5, 1.5, 3.0), True)
+        for name, boxes, baked, moves, want in (
+            ("a car", {"ground": ground, "car": _box((4.5, 1.8, 1.5), (3, 2, 0.75))}, ["ground", "car"], [], None),
+            ("a van", {"ground": ground, "car": _box((4.5, 1.8, 1.65), (3, 2, 0.825))}, ["ground", "car"], [], None),
+            ("a table", {"room": room, "table": _box((1.4, 0.8, 1.0), (0, 0, 0.5))}, ["room", "table"], [], (0, 0, 1.5)),
+            ("a wall", {"room": ((-5, 0, 0), (5, 9, 4), True), "part": _box((0.1, 0.1, 0.1), (1, 0.45, 1))},
+             ["room"], ["part"], (1, 0.45, 2)),
+        ):  # fmt: skip
+            with self.subTest(name):
+                site = _Placement(boxes, baked, moves, lights=[(0, 1, 2.9)]).place()
+                self.assertFalse(any("hemmed" in note for note in site.notes), site)
+                if want:
+                    self.assertNear(site.position, want, delta=1e-3)
+
+    def test_a_probe_hemmed_in_on_several_sides_steps_out_into_the_room(self):
+        """What moves lives in a cabinet on a wall: eye level over it was the gap over the cabinet, the wall behind it
+        and an air duct on each side, each just far enough off, and together most of what every reflection showed."""
+        boxes = {
+            "room": ((-4.0, -0.25, 0.0), (4.0, 7.6, 3.9), True),
+            "cabinet": ((-0.35, -0.24, 1.05), (0.35, 0.21, 1.6), False),
+            "duct_l": ((-0.65, -0.2, 1.6), (-0.35, 0.2, 3.9), False),
+            "duct_r": ((0.35, -0.2, 1.6), (0.65, 0.2, 3.9), False),
+            "part": ((-0.1, 0.0, 1.2), (0.1, 0.2, 1.4), False),
+        }
+        host = _BoxHost(boxes, lights=[(-2.0, 1.7, 3.8), (2.0, 1.7, 3.8)])
+        placing = ProbePlacement(["room", "cabinet", "duct_l", "duct_r"], ["part"], host)
+        site = placing.place()
+        near = [h for h in (placing.rays.cast(site.position, d) for d in placing._AROUND) if h and h.distance < 1.0]
+        self.assertLess(len(near), len(placing._AROUND) / 4)
+        self.assertAlmostEqual(site.position[2], 1.95)  # still at eye level
+        self.assertLess(site.position[1], 2.0)  # and no farther from what moves than it takes
+        self.assertTrue(any("hemmed in" in note for note in site.notes), site.notes)
+
+    def test_a_room_too_small_to_stand_clear_in_leaves_the_probe_where_it_was(self):
+        boxes = {"room": ((0.0, 0.0, 0.0), (1.2, 1.2, 1.8), True)}
+        site = ProbePlacement(["room"], [], _BoxHost(boxes, lights=[(0.6, 0.6, 1.7)])).place()
+        for got, want in zip(site.position, (0.6, 0.6, 0.9)):
+            self.assertAlmostEqual(got, want)
+        self.assertEqual(site.notes, [])
 
     def test_a_lone_object_in_empty_space_is_read_as_distant(self):
         boxes = {"decal": _box((0.1, 0.1, 0.01), (0, 0, 5))}

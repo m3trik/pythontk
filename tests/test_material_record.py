@@ -23,6 +23,7 @@ from pythontk.core_utils.engines.scene_export.material_record import (
     MaterialRecord,
 )
 from pythontk.core_utils.engines.scene_export.scene_records import SceneRecords
+from pythontk.core_utils.engines.scene_export.scene_store import SceneStoreBase
 
 
 def rounded(values):
@@ -53,6 +54,55 @@ class TestPbr(unittest.TestCase):
             "the scene's own maps, before any pack",
         )
 
+    def test_one_picture_kept_in_two_folders_is_one_file(self):
+        """Two files of one name are a guess only while they hold different pictures."""
+        folder = tempfile.mkdtemp(prefix="ptk_same_name_")
+        self.addCleanup(shutil.rmtree, folder, ignore_errors=True)
+
+        def kept(kit, content):
+            path = os.path.join(folder, kit, "A_Base.png")
+            os.makedirs(os.path.dirname(path))
+            with open(path, "wb") as fh:
+                fh.write(content)
+            return {"sources": {"A_Base.png": path}}
+
+        one, copy, other = kept("one", b"red"), kept("copy", b"red"), kept("other", b"blu")
+        path = one["sources"]["A_Base.png"]
+        self.assertEqual(MaterialFamilies.source_paths([one, copy]), {"a_base.png": path})
+        for statements in ([one, other], [one, copy, other], [one, other, copy]):
+            self.assertEqual(MaterialFamilies.source_paths(statements), {"a_base.png": None})
+        # one that is not on disk takes no part (it took the other's place away until 2026-12-27)
+        gone, lost = ({"sources": {"A_Base.png": os.path.join(folder, k, "A_Base.png")}} for k in ("gone", "lost"))
+        for statements in ([one, gone], [gone, one], [gone, lost, one, copy]):
+            self.assertEqual(MaterialFamilies.source_paths(statements), {"a_base.png": path})
+        self.assertEqual(MaterialFamilies.source_paths([gone, one, other]), {"a_base.png": None})
+
+    def test_a_gain_on_a_map_is_its_factor(self):
+        """glTF multiplies a map by its factor, so a map read with a gain alone is that
+        map under the factor times the gain; a gain the factor cannot hold is said."""
+
+        def stated(*maps, **props):
+            notes = []
+            reading = {"name": "a", "family": "pbr", "props": props, "maps": [dict(m, file="C:/tex/A.png") for m in maps]}
+            return MaterialFamilies.statement(reading, notes=notes), notes
+
+        tinted, notes = stated({"channel": "baseColor", "scale": 0.5}, base_weight=0.5)
+        self.assertEqual((tinted.get("baseColorTexture"), tinted["baseColorFactor"]), ("A.png", [0.25, 0.25, 0.25, 1.0]))
+        self.assertEqual(notes, [])
+        glow, notes = stated({"channel": "emission", "scale": 3.0}, emission_weight=2.0)
+        self.assertEqual((glow.get("emissiveTexture"), glow["emissiveFactor"]), ("A.png", [6.0, 6.0, 6.0]))
+        self.assertEqual(notes, [], "an emission above 1 is the record's strength")
+        faded, notes = stated({"channel": "baseColor"}, {"channel": "opacity", "output": "a", "scale": 0.25})
+        self.assertEqual((faded.get("baseColorTexture"), faded["baseColorFactor"]), ("A.png", [1.0, 1.0, 1.0, 0.25]))
+        self.assertEqual((faded["alphaMode"], notes), ("BLEND", []))
+        bright, notes = stated({"channel": "baseColor", "scale": 2.0})
+        self.assertEqual((bright.get("baseColorTexture"), bright["baseColorFactor"]), ("A.png", [1.0, 1.0, 1.0, 1.0]))
+        self.assertEqual(len(notes), 1, notes)
+        self.assertIn("gain of 2", notes[0])
+        turned, notes = stated({"channel": "baseColor", "scale": -1.0, "bias": 1.0})
+        self.assertNotIn("baseColorTexture", turned, "an inversion is no gain: glTF has no word for it")
+        self.assertEqual(len(notes), 1, notes)
+
     def test_a_map_stands_in_for_its_value(self):
         entry = MaterialFamilies.entry(
             "pbr",
@@ -76,6 +126,20 @@ class TestPbr(unittest.TestCase):
         )
         self.assertEqual(off["emissiveFactor"], [0.0, 0.0, 0.0])
         self.assertNotIn("emissiveTexture", off, "a map at weight 0 glows nothing")
+
+    def test_a_dark_glow_something_lights_later_keeps_its_map(self):
+        """An indicator that starts off: its state switches the weight alone, so the record
+        that left its map out had it light up plain white."""
+        for family, props in (
+            ("pbr", {"emission_weight": 0.0}),
+            ("stingray_pbs", {"emissive_intensity": 0.0, "use_emissive_map": 1.0}),
+        ):
+            with self.subTest(family):
+                dark = MaterialFamilies.entry(family, "a", dict(props, emission_driven=True), {"emission": "A_Glow.png"})
+                self.assertEqual((dark["emissiveTexture"], dark["emissiveFactor"]), ("A_Glow.png", [0.0] * 3))
+                (material,) = MaterialFamilies.payload([dark])["materials"]
+                self.assertEqual((material["emissiveTexture"], material["emissiveFactor"]), ({"index": 0}, [0.0] * 3))
+                self.assertNotIn("emissionDriven", material)
 
     def test_a_driven_or_partial_opacity_blends_unless_the_host_states_a_mode(self):
         faded = MaterialFamilies.entry("pbr", "a", {"opacity": 0.836})
@@ -418,18 +482,12 @@ class TestTheRecordAWriteShips(unittest.TestCase):
         self.assertIn("occlusionTexture", materials["Shared"])
         self.assertEqual([n for n in ctx.notes if "occlusion" in n], [])
         # ...and one whose stored copy ships names only what ships.
-        stored = self.ExportContext(
-            mode=self.ExportContext.HANDOFF, nodes=frozenset({"ROOM", "prop"})
-        )
+        stored = self.ExportContext(nodes=frozenset({"ROOM", "prop"}))
 
-        class Store:
-            @staticmethod
-            def read(scope, key):
-                return (
-                    self._lightmaps(("ROOM", "crate")).text
-                    if key == "lightmaps"
-                    else None
-                )
+        class Store(SceneStoreBase):
+            @classmethod
+            def values(cls, scope):
+                return {"lightmaps": self._lightmaps(("ROOM", "crate")).text}
 
         materials, _ = self._record(stored, worn=[self.WORN[2]], store=Store)
         self.assertIn("occlusionTexture", materials["Shared"], "crate does not ship")
@@ -438,12 +496,9 @@ class TestTheRecordAWriteShips(unittest.TestCase):
         for ctx in (
             self.ExportContext(),  # absent
             self.ExportContext(records={SceneRecords.LIGHTMAPS.key: None}),  # refused
-            self.ExportContext(
-                mode=self.ExportContext.HANDOFF,
-                withheld={SceneRecords.LIGHTMAPS.key: "refused"},
-            ),
+            self.ExportContext(withheld={SceneRecords.LIGHTMAPS.key: "refused"}),
         ):
-            with self.subTest(mode=ctx.mode, withheld=ctx.withheld):
+            with self.subTest(withheld=ctx.withheld):
                 materials, asked = self._record(ctx)
                 for name in ("Wall", "Shared", "Prop"):
                     self.assertIn("occlusionTexture", materials[name], name)
@@ -695,6 +750,58 @@ class TestPacking(unittest.TestCase):
         self.assertEqual(self.listing(), before, "nothing written beside the sources")
         self.assertTrue(TempArtifacts.contains(path), "the pack store's, a temp artifact")
         self.assertEqual(MaterialFamilies.packed_file("ROCK_orm.png"), path)
+
+    def test_a_file_kept_for_another_record_is_found_as_a_pack_is(self):
+        """Until its record is produced again, whatever the materials do.
+        Added: 2026-12-26"""
+        from pythontk.core_utils.engines.scene_export.export_snapshot import ExportContext
+
+        written = []
+
+        def write(path):
+            written.append(path)
+            with open(path, "wb") as fh:
+                fh.write(b"a map")
+
+        self.addCleanup(MaterialFamilies.drop_kept, "shadows")
+        path = MaterialFamilies.keep_file("shadows", "Box_horizon.png", b"a map", write)
+        self.assertEqual(MaterialFamilies.packed_file("box_HORIZON.png"), path)
+        again = MaterialFamilies.keep_file("shadows", "Box_horizon.png", b"a map", write)
+        self.assertEqual((again, len(written)), (path, 1), "one content, one file")
+        folder = self.folder
+        with open(os.path.join(folder, "Box_horizon.png"), "wb") as fh:
+            fh.write(b"another scene's")
+        MaterialFamilies.pack_metallic_roughness(None, self.rough, self.metal)
+        MaterialFamilies.export_record(ExportContext(), [], list, pack=MaterialFamilies.pack_metallic_roughness)
+        found, _missing, _twins = MaterialFamilies.locate(["Box_horizon.png"], [folder])
+        self.assertEqual(found, {"Box_horizon.png": path})
+        other = MaterialFamilies.keep_file("shadows", "Box_horizon.png", b"another", write)
+        self.assertNotEqual(other, path)
+        self.assertEqual(MaterialFamilies.packed_file("Box_horizon.png"), other)
+        MaterialFamilies.ship_file("shadows", "Box_horizon.png", self.rough)
+        self.assertEqual(MaterialFamilies.locate(["Box_horizon.png"], [folder])[0], {"Box_horizon.png": self.rough})
+        MaterialFamilies.drop_kept("shadows")
+        self.assertIsNone(MaterialFamilies.packed_file("Box_horizon.png"))
+
+    def test_a_kept_file_whose_write_failed_is_written_again(self):
+        """A disk that fills partway leaves no half file the next export would take for whole."""
+
+        def fails(path):
+            with open(path, "wb") as fh:
+                fh.write(b"ha")
+            raise OSError("disk full")
+
+        def write(path):
+            with open(path, "wb") as fh:
+                fh.write(b"half and half")
+
+        self.addCleanup(MaterialFamilies.drop_kept, "shadows")
+        content = os.urandom(8)
+        with self.assertRaises(OSError):
+            MaterialFamilies.keep_file("shadows", "Cut_horizon.png", content, fails)
+        path = MaterialFamilies.keep_file("shadows", "Cut_horizon.png", content, write)
+        with open(path, "rb") as fh:
+            self.assertEqual(fh.read(), b"half and half")
 
     def test_a_read_only_source_folder_still_packs(self):
         with _read_only(self.folder):
@@ -1077,7 +1184,7 @@ class TestLocate(unittest.TestCase):
     def test_a_statements_path_is_the_last_resort_and_never_a_guess(self):
         """The latest write's statements give a map's path: it answers a name
         nothing else found, a tie under the walk root included, and no name
-        two statements give two files. Added: 2026-12-09"""
+        two statements give two pictures. Added: 2026-12-09"""
         from pythontk.core_utils.engines.scene_export.export_snapshot import ExportContext
 
         root = tempfile.mkdtemp()
@@ -1087,7 +1194,7 @@ class TestLocate(unittest.TestCase):
             paths[rel] = os.path.join(root, rel)
             os.makedirs(os.path.dirname(paths[rel]), exist_ok=True)
             with open(paths[rel], "wb") as fh:
-                fh.write(b"x")
+                fh.write(rel.encode("ascii"))
         MaterialFamilies.export_record(
             ExportContext(),
             [

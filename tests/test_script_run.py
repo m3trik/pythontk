@@ -1,7 +1,7 @@
 #!/usr/bin/python
 # coding=utf-8
 """
-Unit tests for pythontk script_run (run_script_to_artifact / ScriptRunResult).
+Unit tests for pythontk script_run (run_script_to_artifact / run_script_in_place / ScriptRunResult).
 
 Uses ``sys.executable`` as the "app" so no DCC is required: the scripts under test
 are plain Python that create (or fail to create) the expected artifact.
@@ -25,6 +25,7 @@ from unittest import mock
 from conftest import find_mayapy
 from pythontk.core_utils.app_launcher import AppLauncher
 from pythontk.core_utils.cancel_scope import CancelScope, OperationCancelled
+from pythontk.core_utils.handoff.app_handoff import AppSpec
 from pythontk.core_utils.handoff.script_run import (
     ProgressRelay,
     ScriptRunner,
@@ -70,6 +71,15 @@ class TestSuccess(ScriptRunBase):
         self.assertEqual(result.returncode, 0)
         self.assertIn("converting...", result.output)
         self.assertGreaterEqual(result.duration, 0.0)
+
+    def test_a_warning_on_the_other_stream_is_a_line_of_its_own(self):
+        """stderr began on stdout's last line where that was not ended, so a loss said
+        there was lost. Added: 2026-12-23"""
+        result = self.run_script(
+            f"import sys\nopen({self.artifact!r}, 'wb').write(b'x')\n"
+            "sys.stdout.write('half way')\nsys.stderr.write('::WARNING:: left out: a')\n"
+        )
+        self.assertEqual(result.warnings, ["left out: a"])
 
     def test_script_file_removed_on_success(self):
         script = f"open({self.artifact!r}, 'wb').write(b'x')\n"
@@ -515,6 +525,37 @@ class TestProgressRelay(unittest.TestCase):
         self.assertTrue(relay.tick())
 
 
+class TestLoggedWarnings(unittest.TestCase):
+    """What a child warned of, for whoever asked for the run."""
+
+    def said(self, output):
+        return ScriptRunResult(artifact="a", returncode=0, output=output, duration=0.0, script_path="s").warnings
+
+    def test_the_toolkits_own_logger_is_heard(self):
+        """As its handler writes it, not as this test spells it."""
+        import io
+        import logging
+
+        import pythontk as ptk
+
+        class Engine(ptk.LoggingMixin):
+            pass
+
+        stream = io.StringIO()
+        handler = next(h for h in Engine.logger.handlers if isinstance(h, logging.StreamHandler))
+        handler.setStream(stream)
+        Engine.logger.setLevel("INFO")
+        Engine.logger.info("Read 3 objects")
+        Engine.logger.warning("a bevel was applied")
+        Engine.logger.error("a texture is missing")
+        self.assertIn("Read 3 objects", stream.getvalue())
+        self.assertEqual(self.said(stream.getvalue()), ["a bevel was applied", "a texture is missing"])
+
+    def test_a_marked_line_and_a_loggers_are_one_list_in_order(self):
+        output = "::WARNING:: first\n[WARNING] pkg.mod.Class: second\nWarning: Blender's own\n::INFO:: no\n[WARNING] pkg.mod.Class: second\n"
+        self.assertEqual(self.said(output), ["first", "second"])
+
+
 class TestFailureSummary(ScriptRunBase):
     """A failed run names its cause in ONE line (``summary``) beside the full
     tail its message keeps for the log.
@@ -586,6 +627,153 @@ class TestFailureSummary(ScriptRunBase):
         self.assertIs(ctx.exception, raised)
 
 
+class TestInPlace(unittest.TestCase):
+    """A script that edits the file it is given (``run_script_in_place``): the file
+    stands before the run, so the run is judged by its having changed, and by the exit
+    code. Added: 2026-12-23 (two bridges to an app that saves over its file each wrote it)."""
+
+    APP = AppSpec(name="Editor", app_names=(), not_found_msg="Editor not found. Install it.")
+
+    def setUp(self):
+        self.dir = tempfile.mkdtemp(prefix="sr_place_")
+        self.addCleanup(shutil.rmtree, self.dir, ignore_errors=True)
+        self.target = os.path.join(self.dir, "mesh.fbx")
+        with open(self.target, "wb") as fh:
+            fh.write(b"as exported")
+
+    def script(self, text):
+        path = os.path.join(self.dir, "edit.py")
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(text)
+        return path
+
+    def run_in_place(self, text, exe=sys.executable, **kwargs):
+        kwargs.setdefault("launch_args", lambda script: [script])
+        return ScriptRunner.run_script_in_place(
+            exe, self.script(text), target=self.target, app=self.APP, **kwargs
+        )
+
+    def failure(self, text="pass\n", **kwargs):
+        with self.assertRaises(RuntimeError) as caught:
+            self.run_in_place(text, **kwargs)
+        return caught.exception
+
+    def timed_out(self, hides, **kwargs):
+        """What a run that never ended says, and whether it was asked to hide."""
+        asked = []
+
+        def run(exe, args=None, timeout=None, hidden=False, **_):
+            asked.append(hidden)
+            raise subprocess.TimeoutExpired(exe, timeout)
+
+        with mock.patch.object(AppLauncher, "run", staticmethod(run)), mock.patch.object(
+            AppLauncher, "can_hide", staticmethod(lambda: hides)
+        ):
+            error = self.failure(timeout=5, show_with="tick Show", **kwargs)
+        return str(error), asked
+
+    def test_an_edited_file_is_the_result(self):
+        result = self.run_in_place(f"print('packed')\nopen({self.target!r}, 'ab').write(b' and edited')\n")
+        self.assertEqual((result.artifact, result.returncode), (self.target, 0))
+        self.assertIn("packed", result.output)
+        self.assertTrue(os.path.isfile(result.script_path), "the script is the caller's: kept")
+
+    def test_a_file_left_as_it_was_is_a_failure(self):
+        """An app that ends well without its save would hand back the caller's own export."""
+        error = self.failure("print('no save')\n", known={0: "It prints no diagnostics.", 1: "not this one"})
+        self.assertIn("never wrote", str(error))
+        self.assertIn(self.target, str(error))
+        self.assertIn(error.script_path, str(error))
+        self.assertIn("It prints no diagnostics.", str(error))
+        self.assertNotIn("not this one", str(error))
+        self.assertNotIn("no longer", str(error))
+        self.assertEqual((error.returncode, error.output.strip()), (0, "no save"))
+
+    def test_a_script_replaced_during_the_run_is_said(self):
+        error = self.failure("open(__file__, 'w').write('another run wrote this')\n")
+        self.assertIn("no longer matches", str(error))
+
+    def test_an_exit_code_is_a_failure_though_the_file_changed(self):
+        """The file stood before the run, so a save cut short looks like an edit."""
+        error = self.failure(
+            f"import sys\nopen({self.target!r}, 'wb').write(b'half')\nprint('Error: disk full')\nsys.exit(3)\n",
+            known={3: "It ran out of room.", 0: "not this one"},
+        )
+        self.assertIn("0x00000003", str(error))
+        self.assertIn("It ran out of room.", str(error))
+        self.assertIn("disk full", str(error))
+        self.assertNotIn("not this one", str(error))
+        self.assertEqual((error.returncode, error.summary), (3, "disk full"))
+
+    def test_a_crash_code_reads_as_windows_prints_it(self):
+        crashed = subprocess.CompletedProcess(args=["x"], returncode=-1073741571, stdout="", stderr=None)
+        with mock.patch.object(AppLauncher, "run", staticmethod(lambda *a, **k: crashed)):
+            error = self.failure(known={0xC00000FD: "It ran out of stack."})
+        self.assertIn("0xC00000FD", str(error))
+        self.assertIn("It ran out of stack.", str(error))
+        self.assertIn("printed nothing", str(error))
+
+    def test_a_file_the_app_removed_is_a_failure(self):
+        known = {None: "Raise its limit.", 0: "It stopped before its save."}
+        error = self.failure(f"import os\nos.remove({self.target!r})\n", known=known)
+        self.assertIn("is gone", str(error))
+        self.assertNotIn("Raise its limit.", str(error), "it ended: no timeout's advice")
+        self.assertNotIn("before its save", str(error), "nor what is known of a file left as it was")
+        self.assertEqual(error.returncode, 0)
+
+    def test_a_timeout_names_what_may_have_waited_unseen(self):
+        """Only where it was hidden: on a platform that cannot hide, it showed."""
+        known = {None: "Raise its limit for a dense mesh."}
+        for hidden, hides, unseen in ((True, True, True), (False, True, False), (True, False, False)):
+            message, asked = self.timed_out(hides, hidden=hidden, known=known)
+            self.assertEqual(asked, [hidden])
+            self.assertIn("did not exit within 5s", message)
+            self.assertIn("Raise its limit", message)
+            self.assertEqual("tick Show" in message, unseen, (hidden, hides))
+            self.assertEqual("hidden" in message, unseen, (hidden, hides))
+
+    def test_a_readable_failure_says_what_went_wrong_though_the_app_did_not(self):
+        """An app that prints nothing leaves the message's first line: a timeout read
+        "exit code None; its output is in the log". Added: 2026-12-23"""
+
+        def ended(exe, timeout=None, **_):
+            raise subprocess.TimeoutExpired(exe, timeout)
+
+        def idle(exe, **_):
+            return subprocess.CompletedProcess(args=[exe], returncode=0, stdout="", stderr="")
+
+        for run, reason in (
+            (ended, "Editor did not exit within 5s -- killed."),
+            (idle, f"Editor exited cleanly but never wrote {self.target}."),
+        ):
+            with mock.patch.object(AppLauncher, "run", staticmethod(run)), self.assertRaises(RuntimeError) as ctx:
+                with ScriptRunner.readable_failure("Nothing packed", mock.Mock()):
+                    self.run_in_place("pass\n", timeout=5, known={0: "A second line."})
+            self.assertEqual((str(ctx.exception), ctx.exception.summary), (f"Nothing packed: {reason}", reason))
+
+    def test_what_it_says_on_its_two_streams_is_read_line_by_line(self):
+        """The last line of one, unended, ran into the first of the other. Added: 2026-12-23"""
+        error = self.failure("import sys\nsys.stdout.write('half way')\nsys.stderr.write('Error: disk full')\nsys.exit(3)\n")
+        self.assertEqual((error.output.split("\n"), error.summary), (["half way", "Error: disk full"], "disk full"))
+
+    def test_a_cancel_is_said_and_passes_as_raised(self):
+        def run(exe, args=None, **_):
+            CancelScope.check()  # the checkpoint a hidden run polls
+            raise AssertionError("the run never reached its checkpoint")
+
+        scope = CancelScope("Editor")
+        scope.cancel("escape")
+        with mock.patch.object(AppLauncher, "run", staticmethod(run)), scope.activate():
+            with self.assertLogs("pythontk.core_utils.handoff.script_run", "WARNING") as logs:
+                with self.assertRaises(OperationCancelled):
+                    self.run_in_place("pass\n")
+        self.assertIn("canceled", logs.output[0])
+
+    def test_no_app_is_said_as_the_app_says_it(self):
+        self.assertEqual(str(self.failure(exe=None)), "Editor not found. Install it.")
+        self.assertIn("not runnable", str(self.failure(exe=os.path.join(self.dir, "gone.exe"))))
+
+
 class TestRootExport(unittest.TestCase):
     def test_registered_on_package_root(self):
         import pythontk as ptk
@@ -596,9 +784,8 @@ class TestRootExport(unittest.TestCase):
         self.assertIs(ptk.ProgressRelay, ProgressRelay)
 
     def test_the_in_place_judge_is_a_moved_name(self):
-        """``REWRITTEN`` served only the removed in-place round trip: the row
-        names the runner, which judges a run by the file it creates.
-        Added: 2026-12-04"""
+        """``REWRITTEN`` was the judge of an in-place round trip, which has a
+        runner of its own again. Added: 2026-12-04"""
         import pythontk
         from pythontk.core_utils.handoff import script_run
 
@@ -606,7 +793,7 @@ class TestRootExport(unittest.TestCase):
         self.assertEqual(
             pythontk.MOVED_NAMES["REWRITTEN"],
             (
-                "pythontk.ScriptRunner.run_script_to_artifact (a file the run creates)",
+                "pythontk.ScriptRunner.run_script_in_place (a file the run edits and saves over)",
                 "0.29.0",
             ),
         )

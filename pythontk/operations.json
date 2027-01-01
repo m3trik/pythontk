@@ -29,7 +29,7 @@
     {
       "id": "api.search",
       "title": "Find a public symbol",
-      "summary": "The public symbols whose target or summary names every word of *query*; where none does, those naming the most of its words (`FILLER` aside), so a question in plain words (`\"compare values within tolerance\"`) still finds the tool before another is written.",
+      "summary": "The public symbols that best answer *query*, a need in plain words or part of a name, so a tool that exists is found before another is written.",
       "effect": "read",
       "target": "pythontk:ApiSurface.search",
       "dry_run": true,
@@ -38,7 +38,7 @@
         "properties": {
           "query": {
             "type": "string",
-            "description": "Words to match, in any case: a name, part of one, a topic (`\"material texture path\"`). Empty lists every one."
+            "description": "Words to match, in any case: a need (`\"replace a file another program reads\"`), a name or part of one. Empty lists every symbol."
           },
           "packages": {
             "anyOf": [
@@ -64,8 +64,23 @@
                 "type": "null"
               }
             ],
-            "description": "The most to return (`None`: all); those whose name holds every word come first.",
+            "description": "The most to return (`None`: all), the best first.",
             "default": 25
+          },
+          "also": {
+            "anyOf": [
+              {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The same need in other words (`[\"overwrite a locked file\"]`), answered in the one list.",
+            "default": null
           }
         },
         "additionalProperties": false,

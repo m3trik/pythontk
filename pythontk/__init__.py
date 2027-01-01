@@ -5,7 +5,7 @@ import os as _os
 from pythontk.core_utils.module_resolver import bootstrap_package
 
 __package__ = "pythontk"
-__version__ = "0.32.0"
+__version__ = "0.33.0"
 
 """Expose toolkit utilities with explicit resolver include maps for clarity."""
 
@@ -28,6 +28,9 @@ DEFAULT_INCLUDE = {
     "img_utils.ktx2_encoder": ["Ktx2Encoder"],
     "img_utils.exposure_equalizer": ["ExposureEqualizer"],
     "img_utils.image_curator": ["ImageCurator"],
+    # Whether two pictures are the same, where not, and by how much.
+    "img_utils.image_check": ["ImageCheck"],
+    "img_utils.image_report": ["ImageLimits", "ImageReport", "ImageSpot", "ImageCause"],
     "file_utils.mesh_ops": ["MeshOps"],
     # STEP / IGES to meshes, an assembled GLB and the record of the product's
     # truth (OpenCascade, the optional ``pythontk[cad]`` extra).
@@ -38,6 +41,7 @@ DEFAULT_INCLUDE = {
     # A mesh made lighter and held to its shape: the target, the max deviation,
     # the search every reducer's caller shares (LOD levels, Reduce, MeshOps).
     "file_utils.mesh_reduction": ["MeshReduction"],
+    "file_utils.part_reduction": ["PartReduction"],
     "file_utils.lod_record": ["LodsRecord", "LodGroupEntry"],
     "str_utils._str_utils": "*",
     "vid_utils._vid_utils": "*",
@@ -57,7 +61,11 @@ DEFAULT_INCLUDE = {
         "PureSequenceHost",
     ],
     "file_utils._file_utils": "*",
+    "file_utils.file_lock": ["FileLock"],
+    "file_utils.remote_paths": "RemotePaths",
     "file_utils.metadata": "Metadata",
+    # What converts to what, as tables a package adds its own to by an entry point.
+    "file_utils.file_conversions": ["ConversionStep", "ConversionTable", "FileConversions", "FileFormat"],
     "file_utils.mesh_convert._mesh_convert": "MeshConvert",
     # A glTF as Maya's scene text: what its receiver parks is named there
     "file_utils.mesh_convert._gltf2ma": "GltfToMa",
@@ -70,21 +78,65 @@ DEFAULT_INCLUDE = {
     "file_utils.mesh_convert._fbx_writer": ["FbxDocument", "FbxWriter", "FbxNode"],
     "file_utils.mesh_convert.fbx_media": ["FbxMedia"],
     "file_utils.mesh_convert.fbx_nodes": ["FbxNodes"],
+    # What a file places, as its nodes say it: the one reading a landing takes of a .ma or an FBX.
+    "file_utils.placed_nodes": ["PlacedNodes", "AnimationLayer"],
+    "file_utils.ma_file.ma_nodes": ["MaNodes", "MaReplay"],
     # Maya's scene text: read, worked out at any frame, written
     "file_utils.ma_file.ma_text": ["MaText", "MaNode", "MaNodeTypes"],
+    "file_utils.ma_file.ma_cut": ["MaCut"],
     "file_utils.ma_file.ma_file": ["MaFile"],
     "file_utils.ma_file.ma_math": ["MaMatrix", "MaCurve"],
     "file_utils.ma_file.ma_expression": ["MaExpression"],
+    "file_utils.ma_file.ma_quaternions": ["MaQuaternions"],
+    "file_utils.ma_file.ma_turns": ["MaTurns", "MaTurnCurve", "TurnFit"],
+    "file_utils.ma_file.ma_layers": ["MaLayers"],
+    "file_utils.ma_file.ma_sequences": ["MaSequences"],
+    "file_utils.ma_file.ma_key_stash": ["MaKeyStash"],
+    "file_utils.ma_file.ma_many_shapes": ["MaManyShapes"],
+    "file_utils.ma_file.ma_mutes": ["MaMutes"],
+    "file_utils.ma_file.ma_colors": ["MaColors"],
+    "file_utils.ma_file.ma_still": ["MaStill"],
+    "file_utils.ma_file.ma_clips": ["MaClips", "MaClip"],
+    "file_utils.ma_file.ma_time_editor": ["MaTimeEditor", "MaTimeClip"],
+    "file_utils.ma_file.ma_bookmarks": ["MaBookmarks"],
     "file_utils.ma_file.ma_eval": ["MaEval"],
+    "file_utils.ma_file.ma_shape_weights": ["MaShapeWeights"],
+    "file_utils.ma_file.ma_deform_numbers": ["MaDeformNumbers"],
+    "file_utils.ma_file.ma_cameras": ["MaCameras"],
+    "file_utils.ma_file.ma_bend": ["MaBend"],
     "file_utils.ma_file.ma_ik": ["MaIk"],
+    "file_utils.ma_file.ma_reach": ["MaReach"],
+    "file_utils.ma_file.ma_bendy_bones": ["MaBendyBone"],
+    "file_utils.ma_file.ma_ramp": ["MaRamp", "MaStops"],
+    "file_utils.ma_file.ma_humanik": ["MaHumanIk"],
+    "file_utils.ma_file.ma_mesh_steps": ["MaMeshSteps"],
+    "file_utils.ma_file.ma_played_steps": ["MaPlayedSteps"],
+    "file_utils.ma_file.ma_several_curves": ["MaSeveralCurves"],
     "file_utils.ma_file.ma_shapes": ["MaMesh", "MaSkin", "MaCurveShape"],
+    "file_utils.ma_file.ma_rivets": ["MaRivet"],
+    "file_utils.ma_file.ma_nurbs_surface": ["MaNurbsSurface"],
+    "file_utils.ma_file.ma_surface": ["MaSurface"],
+    "file_utils.ma_file.ma_smooth": ["MaSmooth"],
+    "file_utils.ma_file.ma_lattice": ["MaLattice"],
+    "file_utils.ma_file.lattice_keys": ["LatticeKeys"],
+    "file_utils.ma_file.ma_nonlinear": ["MaNonLinear"],
+    "file_utils.ma_file.ma_blend_shape": ["MaBlendShape"],
+    "file_utils.ma_file.ma_cluster": ["MaCluster"],
+    "file_utils.ma_file.ma_falloff": ["MaFalloff"],
+    "file_utils.ma_file.ma_mush": ["MaMush"],
+    "file_utils.ma_file.ma_wire_deformer": ["MaWireDeformer"],
+    "file_utils.ma_file.ma_deforms": ["MaDeforms"],
+    "file_utils.ma_file.ma_stack": ["MaStack", "MaLive"],
+    "file_utils.ma_file.axis_deform": ["AxisDeform"],
     "file_utils.ma_file.ma_parts": ["MaParts"],
     "file_utils.ma_file.ma_shaders": ["MaShaders"],
     "file_utils.ma_file.ma_materials": ["MaMaterials"],
+    "file_utils.ma_file.ma_scene": ["MaTextScene"],
     "file_utils.ma_file.ma_shading": ["MaShading"],
-    "file_utils.ma_file.ma_rigging": ["MaRigBuilder"],
+    "file_utils.ma_file.ma_rigging": ["MaRigBuilder", "MaChannels", "PureMaChannels"],
     "file_utils.ma_file.ma_landing": ["MaLanding"],
-    "file_utils.ma_file.ma_lights": ["MaLightTable"],
+    "file_utils.ma_file.ma_lights": ["MaLights", "MaLightScene", "MaLightTable"],
+    "file_utils.ma_file.ma_sky": ["MaSky"],
     "file_utils.ma_file.ma_reading": ["MaReading"],
     "file_utils.ma_file.ma_unread": ["MaUnread"],
     "file_utils.mesh_convert.export_verify": ["ExportVerifier"],
@@ -173,16 +225,51 @@ DEFAULT_INCLUDE = {
     # DCC opened once on a slow scene, without a port anything else could answer.
     "file_utils.job_queue": ["JobQueue"],
     "iter_utils._iter_utils": "*",
+    # A tool tried over awkward scenes, on a host's adapter: mayatk's and blendertk's Trial.
+    "testing.trial": ["Trial"],
+    "testing.trial_report": ["TrialReport"],
+    "testing.trial_host": ["TrialHost", "PureTrialHost"],
+    "testing.trial_checks": ["TrialChecks"],
     "math_utils._math_utils": "*",
     "math_utils.progression": "ProgressionCurves",
     "math_utils.noise": "BandLimitedNoise",
     "math_utils.weights": "Weights",
+    "math_utils.blendshape_animator": [
+        "BlendshapeAnimatorBase", "BlendshapeHost", "PureBlendshapeHost", "BlendshapeSetup", "BlendshapeTween", "TweenStatus",
+    ],
     "math_utils.ramp_keys": "RampKeys",
     "math_utils.key_curve": ["KeyCurve", "CurveKey"],
+    "math_utils.key_curve_gap": "CurveGap",
+    "math_utils.key_curve_changes": "KeyChange",
+    "math_utils.clip_tracks": ["ClipTracks", "LaidClip"],
+    # Whether objects still move as they did: both hosts' AnimUtils.compare_motion.
+    "math_utils.motion_check": ["MotionCheck", "MotionTrack"],
+    "math_utils.motion_report": ["MotionLimits", "MotionReport", "MotionStray", "MotionValue", "MotionCurve", "MotionKeys"],
     "math_utils.point_motion": "PointMotion",
     "math_utils.quaternion": "Quaternion",
+    "math_utils.scene_crossing": "SceneCrossing",
+    "math_utils.triangle_tree": ["TriangleTree", "NearestTriangles"],
     "geo_utils.polyline": "Polyline",
+    "geo_utils.polyline_fit": "PolylineFit",
     "geo_utils.pointcloud": "PointCloud",
+    # A quad mesh's tubes and panels, and their edges run straight (both hosts' Straighten Topology).
+    "geo_utils.quad_flow.flow": ["QuadFlow", "StraightenResult"],
+    "geo_utils.quad_flow.mesh": ["QuadTube", "QuadPanel"],
+    "geo_utils.quad_flow.thin": ["QuadThin", "ThinForm"],
+    "geo_utils.shape_check": ["ShapeCheck", "ShapeLimits", "ShapeReport", "ShapeStray", "ShapePart", "ShapeHole"],
+    # Whether a game can take a mesh as it is: buried faces, open edges, needles.
+    "geo_utils.mesh_check": ["MeshCheck", "MeshLimits", "MeshReport"],
+    # What of each part of a mesh is seen, and how it stands among the others: ShapeCheck's and MeshReduction's reading.
+    "geo_utils.surface_parts": "SurfaceParts",
+    "geo_utils.surface_pins": ["SurfacePins", "PinnedPoints"],
+    "geo_utils.mesh_corners": ["MeshCorners"],
+    # Whether a mesh still carries what its original does besides its shape: both hosts' Components.compare_surface.
+    "geo_utils.surface_check": ["SurfaceCheck", "SurfaceReading"],
+    "geo_utils.surface_report": ["SurfaceLimits", "SurfaceReport", "SurfaceStray", "SurfaceLines"],
+    # Whether a skinned mesh still deforms as it did: SkinUtils.compare_deform, and blendertk's RigUtils'.
+    "geo_utils.deform_check": "DeformCheck",
+    "geo_utils.deform_reading": ["DeformReading", "DeformSkin"],
+    "geo_utils.deform_report": ["DeformLimits", "DeformReport", "DeformStray", "DeformTurn"],
     "geo_utils.rail_surface": "RailSurface",
     # The curtain drape over RailSurface: both hosts' CurtainMesh subclass it.
     "geo_utils.curtain_drape": "CurtainDrape",
@@ -229,6 +316,7 @@ DEFAULT_INCLUDE = {
     "img_utils.shadow_atlas": "ShadowAtlas",
     "img_utils.rect_packer": ["RectPacker", "RectPackResult"],
     "geo_utils.uv.pack": ["UvPack", "PackIslandsResult"],
+    "geo_utils.uv.check": ["UvCheck", "UvLimits", "UvReport", "UvOverlap", "UvChange"],
     "geo_utils.uv.combine": [
         "UvCombine",
         "CombineShell",
@@ -252,11 +340,27 @@ DEFAULT_INCLUDE = {
         "TransferHost",
         "PureTransferHost",
     ],
+    # A texture combine's steps and record, and which mesh a transfer reads for
+    # which: each library's TextureCombine / TextureTransfer binds its host.
+    "geo_utils.uv.texture_combine": [
+        "TextureCombineBase",
+        "TextureCombineHost",
+        "PureTextureCombineHost",
+        "CombineInputs",
+    ],
+    "geo_utils.uv.mesh_pairing": [
+        "MeshPairing",
+        "MeshPairingHost",
+        "PureMeshPairingHost",
+    ],
     "geo_utils.uv.cylinder_seams": "CylinderSeams",
+    "geo_utils.uv.slip": "UvSlip",
     # Scene-export engine -- the pure half of both DCC Scene Exporters.
     # Declarative widget definitions -> run configuration (the two Scene
     # Exporter panels' export button, once).
     "core_utils.engines.scene_export.export_profile": ["ExportProfile", "ExportRun"],
+    # The rows both panels show, with each host's words and own rows put in.
+    "core_utils.engines.scene_export.export_rows": ["ExportRows"],
     # The hierarchy change-detection baseline's set algebra -- ONE baseline per
     # scene, scoped at compare time (shared by both DCC scene exporters) -- and
     # its storage half, which each DCC subclasses with its scene store.
@@ -281,6 +385,7 @@ DEFAULT_INCLUDE = {
         "NodeNames",
     ],
     "core_utils.engines.scene_export.scene_store": ["SceneStoreBase"],
+    "core_utils.engines.scene_export.writer_record": ["WriterRecord"],
     # How a deliverable states itself, for every carrier: the handoff block's
     # instructions, the approved scene's parts, the lighting it was approved
     # under -- one declaration each carrier's writer builds from.
@@ -379,6 +484,13 @@ DEFAULT_INCLUDE = {
         "KeyStashHost",
         "PureKeyStashHost",
     ],
+    "core_utils.engines.lighting.shadow_rig": ["ShadowRigBase", "ShadowRigHost", "PureShadowRigHost"],
+    # The Lightmap Baker's scene record, one set of rules over the host adapter each
+    # DCC implements (``mtk.LightmapRecords`` / ``btk.LightmapRecords`` bind theirs),
+    # and the half of a texture path editor that lists its maps.
+    "core_utils.engines.lighting.lightmap_host": ["LightmapHost", "PureLightmapHost"],
+    "core_utils.engines.lighting.lightmap_records": ["LightmapRecordsBase", "LightmapRowsMixin"],
+    "core_utils.engines.lighting.lightmap_baker": ["LightmapBakeResult", "LightmapBakerBase"],
     # Look match: light a baked scene to match a reference (the engine's own
     # command line is `python -m pythontk.core_utils.engines.lighting.look_match`).
     "core_utils.engines.lighting.light_layers": [
@@ -445,12 +557,18 @@ DEFAULT_INCLUDE = {
         "RigGraph",
         "RigNode",
         "RigRecord",
-        "RigPolicy",
+        "RigRefusal",
     ],
     "core_utils.engines.rig_graph.rig_capability": [
         "RigCapability",
-        "RigOpCapability",
     ],
+    "core_utils.engines.rig_graph.rig_ops": ["RigOp"],
+    "core_utils.engines.rig_graph.rig_op_watch": ["RigOpWatch"],
+    "core_utils.engines.rig_graph.rig_expr": ["RigExpr"],
+    "core_utils.engines.rig_graph.rig_curve": ["RigCurve"],
+    "core_utils.engines.rig_graph.rig_matrix": ["RigMatrix"],
+    "core_utils.engines.rig_graph.rig_program": ["RigProgram"],
+    "core_utils.engines.rig_graph.rig_program_writer": ["RigProgramWriter"],
     "core_utils.engines.rig_graph.rig_verify": ["RigVerify"],
     "core_utils.engines.rig_graph.rig_landing": ["RigLanding"],
     "core_utils.engines.rig_graph.rig_transfer": ["RigTransfer"],
@@ -458,9 +576,8 @@ DEFAULT_INCLUDE = {
     "core_utils.engines.rig_graph.rig_plan": [
         "RigPlanner",
         "PlanResult",
-        "ReportEntry",
-        "RigPlanRefused",
     ],
+    "core_utils.engines.rig_graph.rig_report": ["ReportEntry"],
     # shot_apply's `apply` is deliberately NOT root-registered — same policy as
     # the comment below: generic names stay off the top level (consumers import
     # it via its module path).
@@ -504,6 +621,21 @@ DEFAULT_INCLUDE = {
     ],
     # Auto-instancing engine — separated-part clustering core (mayatk / blendertk)
     "core_utils.engines.instancing.assembly_sorter": "AssemblySorter",
+    "core_utils.engines.instancing.assembly_reconstructor": [
+        "AssemblyReconstructorBase",
+        "AssemblyReconstructorHost",
+        "PureAssemblyReconstructorHost",
+    ],
+    "core_utils.engines.instancing.auto_instancer": [
+        "AutoInstancerBase",
+        "AutoInstancerHost",
+        "PureAutoInstancerHost",
+    ],
+    "core_utils.engines.instancing.geometry_matcher": [
+        "GeometryMatcherBase",
+        "GeometryMatcherHost",
+        "PureGeometryMatcherHost",
+    ],
     # ...and the grouping pass's signature merge + run summary (both AutoInstancers)
     "core_utils.engines.instancing.instance_grouping": "InstanceGrouping",
     # ...and the strategy decision tree (host bindings supply the triangle count)
@@ -514,7 +646,9 @@ DEFAULT_INCLUDE = {
     ],
     # PBR texture engine — map taxonomy / preparation / packaging
     # (mayatk / blendertk material tools + extapps texture apps)
+    "core_utils.engines.textures.image_sequence": ["ImageSequence"],
     "core_utils.engines.textures.uv_placement": ["UvPlacement"],
+    "core_utils.engines.textures.map_bake": ["MapBakeHost", "MapBakeTool", "PureMapBakeHost"],
     "core_utils.engines.textures.map_factory": ["MapFactory"],
     "core_utils.engines.textures.map_registry": ["MapRegistry", "MapType", "TextureTarget"],
     "core_utils.engines.textures.output_template": [
@@ -583,6 +717,7 @@ DEFAULT_INCLUDE = {
     "core_utils.namespace_handler": "NamespaceHandler",
     "core_utils.namedtuple_container": "NamedTupleContainer",
     "core_utils.color": ["Color", "ColorPair", "ColorStops", "Palette"],
+    "core_utils.aces_view": ["AcesView"],
     "core_utils.hierarchy_utils.hierarchy_diff": "HierarchyDiff",
     "core_utils.singleton_mixin": "SingletonMixin",
     "core_utils.step_toggle": ["StepToggle"],
@@ -590,6 +725,7 @@ DEFAULT_INCLUDE = {
     "core_utils.module_reloader": ["ModuleReloader", "ReloadReport"],
     "core_utils.execution_monitor._execution_monitor": "ExecutionMonitor",
     "core_utils.cancel_scope": ["CancelScope", "OperationCancelled"],
+    "core_utils.containment": "Containment",
     # The named, typed actions every front end calls alike (the ops CLI, MCP,
     # panels): a declaration and its published forms, its run context and
     # result payloads, the host seam, and the catalog that discovers,
@@ -604,10 +740,12 @@ DEFAULT_INCLUDE = {
     "core_utils.operation_catalog.outcome": ["Outcome", "Issue", "Change", "OpCall", "OpRequest"],
     "core_utils.operation_catalog.batch_operation_host": [
         "BatchOperationHost",
+        "RemoteProject",
         "SceneFiles",
         "PureSceneFiles",
     ],
     "core_utils.operation_catalog.session_operation_host": "SessionOperationHost",
+    "core_utils.operation_catalog.remote_operation_host": "RemoteOperationHost",
     "core_utils.python_console": "PythonConsole",
     "core_utils.operation_catalog.operation_host": ["OperationHost", "PureOperationHost"],
     "core_utils.operation_catalog.operation_server": "OperationServer",
@@ -632,7 +770,10 @@ DEFAULT_INCLUDE = {
         # panel (uitk) and every producer (the DCC mixins).
         "CARRIER_PARAM",
         "RIG_MODE_PARAM",
+        "REDUCE_KEYS_PARAM",
         "RIG_MODES",
+        "RIG_CHOICES",
+        "RigChoice",
         "CARRIER_EXTENSIONS",
         "CARRIER_BY_EXTENSION",
         "HandoffBridge",
@@ -641,6 +782,7 @@ DEFAULT_INCLUDE = {
         "HandoffRequest",
         "Payload",
     ],
+    "core_utils.handoff.transfer_options": ["TransferOption", "TransferOptions"],
     # The kit's script-launch half: a rendered script run in the target app, the
     # spec that declares it, its two deliverers and the bridge over them.
     "core_utils.handoff.script_launch": [
@@ -665,6 +807,10 @@ DEFAULT_INCLUDE = {
     "core_utils.sidecar.sidecar": ["Sidecar"],
     "core_utils.sidecar.sidecar_section": ["SidecarSection"],
     "core_utils.sidecar.sidecar_spec": ["SidecarSpec"],
+    # A result reviewed by eye: what an agent marks, what our checks suggest, how often those were right.
+    "core_utils.review.issue_mark": ["IssueMark"],
+    "core_utils.review.issue_record": ["IssueRecord", "IssueScore", "IssueTrust"],
+    "core_utils.review.issue_review": ["IssueReview"],
     # The transfer's sidecar, what an FBX / USD payload has no form for: its
     # section vocabulary and landing order. A section's CONTENTS stay with the
     # codec that owns them (e.g. ShotTransfer for `shots`).
@@ -680,6 +826,12 @@ DEFAULT_INCLUDE = {
     # One import's landing: the steps every importer runs, declared once as rows,
     # each run by the part an importer registers for it, under one stop rule.
     "core_utils.handoff.scene_landing": ["LandingStep", "SceneLanding"],
+    # The unit a scene is worked in, from one app's to another's: one rule for each host's reader and writer.
+    "core_utils.handoff.scene_unit": ["SceneUnit", "SceneImage", "SceneColors"],
+    # A scene's census in one shape both hosts count into, and what a trip changed of it.
+    "core_utils.handoff.scene_census": ["CensusDifference", "CensusHost", "PureCensusHost", "SceneCensus"],
+    # An application on another machine, passed where a blocking run takes an executable.
+    "core_utils.handoff.remote_app": "RemoteApp",
     # Blocking run-script-collect-artifact counterpart of ScriptLaunchDeliverer
     # (backs pull-direction bridges, e.g. blendertk's Maya-scene import).
     "core_utils.handoff.script_run": [
@@ -737,7 +889,13 @@ DEFAULT_INCLUDE = {
         "HierarchyAnalyzer",
         "DifferenceType",
     ],
+    "core_utils.hierarchy_utils.hierarchy_sync_session": [
+        "HierarchySyncSessionBase",
+        "HierarchySyncHost",
+        "PureHierarchySyncHost",
+    ],
     "net_utils.ssh_client": "SSHClient",
+    "net_utils.remote_workspace": "RemoteWorkspace",
     "net_utils.credentials": "Credentials",
     "net_utils._net_utils": "NetUtils",
     "net_utils.rpc.client": "RpcClient",
@@ -785,6 +943,115 @@ DEFAULT_INCLUDE = {
 #: read raises MovedNameError naming the new home. ``{name: (new home, version)}``;
 #: a move adds its names here in the same change set.
 MOVED_NAMES = {
+    # Module names that went with what they served (2026-12-31).
+    "core_utils.engines.rig_graph.FALLBACKS": ("removed with pythontk.RigPolicy", "0.33.0"),
+    "core_utils.engines.rig_graph.DEFAULT_FALLBACK": ("removed with pythontk.RigPolicy", "0.33.0"),
+    "core_utils.engines.rig_graph.KINDS": ("pythontk.ReportData (the choices of its kind)", "0.33.0"),
+    "RecordNamesConformance": ("pythontk.core_utils.engines.scene_export._record_ids_conformance.RecordIdsConformance", "0.33.0"),
+    # A file format is declared one way, whatever converts it.
+    "MeshFormat": ("pythontk.FileFormat", "0.33.0"),
+    # What a node calls a property a person gave it is asked one way (2026-12-27).
+    "MaEval.own_name": ("pythontk.MaNodes.own_name", "0.33.0"),
+    "MaMaterials.CLASSIC": ("pythontk.MaMaterials.NODE_TABLE (a classic shader's values)", "0.33.0"),
+    # What a target cannot build is baked, and one distance holds every record: no graph ever
+    # stated a policy, and what happened to a record is said in one form (2026-12-28).
+    "RigPolicy": ("removed: no graph stated one. What cannot be built is baked, and the target says what it builds (pythontk.RigCapability)", "0.33.0"),
+    "RigPlanRefused": ("removed with the fallback that raised it: read the plan's report", "0.33.0"),
+    "RigGraph.policy": ("removed with pythontk.RigPolicy", "0.33.0"),
+    "RigGraph.effective_policy": ("removed with pythontk.RigPolicy", "0.33.0"),
+    "RigRecord.policy": ("removed with pythontk.RigPolicy", "0.33.0"),
+    "PlanResult.entries": ("pythontk.PlanResult.report (each entry's severity)", "0.33.0"),
+    "PlanResult.worst_severity": ("pythontk.PlanResult.report (each entry's severity)", "0.33.0"),
+    "ReportEntry.recoverable": ("pythontk.ReportEntry.kind (it says what became of the record)", "0.33.0"),
+    "RigVerify.DEMOTED_KINDS": ("pythontk.ReportEntry.DEMOTED", "0.33.0"),
+    "RigVerify.PLANNED_KINDS": ("pythontk.ReportEntry.PLANNED", "0.33.0"),
+    # What an op is, is stated once for both apps, a host its exceptions only (2026-12-24).
+    "RigOpCapability": ("pythontk.RigOp (its rows: RigGraph.OPS; what a host leaves of one: RigCapability.refuses)", "0.33.0"),
+    "RigCapability.op": ("pythontk.RigGraph.OPS", "0.33.0"),
+    "RigCapability.ops": ("pythontk.RigCapability.builds", "0.33.0"),
+    "RigCapability.shapes": ("removed: a target builds a shape where it builds an op of it (pythontk.RigCapability.builds)", "0.33.0"),
+    "RigCapability.schema_version": ("removed: nothing read it", "0.33.0"),
+    "RigCapability.target_version": ("removed: nothing read it", "0.33.0"),
+    # One check of whether two pictures are the same, and where not (2026-12-23).
+    "ImgUtils.are_identical": ("pythontk.ImageCheck (limits: ImageLimits.exact())", "0.33.0"),
+    # One check of a UV layout, exact, in place of two on a picture of it (2026-12-23).
+    "UvTransfer.layout_overlaps": ("pythontk.UvCheck.overlap", "0.33.0"),
+    "UvTransfer.LAYOUT_TOLERANCE": ("pythontk.UvCheck.TOLERANCE", "0.33.0"),
+    "UvPack.OVERLAP_PROBE": ("removed: islands are held apart exactly, at no size (pythontk.UvCheck.overlap)", "0.33.0"),
+    # One measure of how far a mesh strays, exact, in place of three sampled ones (2026-12-22).
+    "MeshReduction.deviation": ("pythontk.ShapeCheck.stray", "0.33.0"),
+    "MeshReduction.PART_PAIRS": ("removed: a part of any size is read against its own surface (pythontk.TriangleTree)", "0.33.0"),
+    "MeshReduction.MEND_SAMPLES": ("removed: a reduction is measured to its farthest point (pythontk.ShapeCheck.stray)", "0.33.0"),
+    # What a .ma states is read from the file alone: no section restates it (2026-12-20).
+    "MaterialReading.whole_images": ("removed: a material crosses as the shader it is, never as one its images fit", "0.33.0"),
+    "MaRecords.own": ("pythontk.SceneRecords.scene_own", "0.33.0"),
+    "MaText.COLORS": ("pythontk.MaText.NEW (its defaultColorMgtGlobals)", "0.33.0"),
+    "FIDELITIES": ("removed: nothing read it (a mapping's fidelity is its row's own word)", "0.33.0"),
+    "ShotStore.land_channels": ("removed: a file states an attribute's keys as its node's own curves", "0.33.0"),
+    "ForeignSceneHost.land_channels": ("removed: a file states an attribute's keys as its node's own curves", "0.33.0"),
+    "PureForeignSceneHost.land_channels": ("removed: a file states an attribute's keys as its node's own curves", "0.33.0"),
+    "HandoffManifest.EMPTIES": ("removed: a writer states its empties itself (pythontk.MaLanding.land's empties)", "0.33.0"),
+    "HandoffManifest.TRANSFORMS": ("removed: each node is made of the file (pythontk.MaNodes.node_type)", "0.33.0"),
+    "HandoffManifest.CURVES": ("removed: a control lands as the curves it draws", "0.33.0"),
+    "HandoffManifest.VISIBILITY": ("removed: each node is made of the file (pythontk.MaNodes.undrawn)", "0.33.0"),
+    "HandoffManifest.KEYS": ("removed: a writer states its keys itself (pythontk.MaLanding.land's keys)", "0.33.0"),
+    "HandoffManifest.KEY_FAMILIES": ("pythontk.MaLanding.KEY_FAMILIES", "0.33.0"),
+    "HandoffManifest.key_channel": ("pythontk.MaLanding.key_channel", "0.33.0"),
+    "HandoffManifest.WORLD": ("removed: the file states its sky dome (pythontk.MaReading.world)", "0.33.0"),
+    "HandoffManifest.RIG": ("removed: the file states its rig (pythontk.MaReading.apparatus)", "0.33.0"),
+    "HandoffManifest.MACHINERY": ("removed: the file states its rig (pythontk.MaReading.apparatus)", "0.33.0"),
+    "MaReading.kinds": ("pythontk.MaNodes.node_type", "0.33.0"),
+    # A value that plays is replayed from the keys behind it, a lens as a light's (2026-12-21).
+    "MaNodes.lens": ("pythontk.MaNodes.replays", "0.33.0"),
+    "MaLights.builds": ("removed: ask it of the whole statement (pythontk.MaLightTable.built_as)", "0.33.0"),
+    "MaReading.undrawn": ("pythontk.MaNodes.undrawn", "0.33.0"),
+    "MaReading.curves": ("removed: a control lands as the curves it draws", "0.33.0"),
+    "MaLanding.key": ("pythontk.MaParts.key", "0.33.0"),
+    # What Maya's nodes write as numbers is one table for reader, writer and evaluator (2026-12-24).
+    "MaRigBuilder.SOLVERS": ("pythontk.MaIk.SOLVERS", "0.33.0"),
+    "MaRigBuilder.SPLINE_FRONT": ("pythontk.MaIk.FRONTS", "0.33.0"),
+    "MaRigBuilder.SPLINE_TOP": ("pythontk.MaIk.TOPS", "0.33.0"),
+    "MaRigBuilder.SPLINE_UP": ("pythontk.MaIk.UP_TYPES", "0.33.0"),
+    "UNIT_METRES": ("pythontk.MathUtils.LENGTH_UNIT_FACTORS", "0.33.0"),
+    # A .ma is read by its text alone, so the reader asks no protocol of a scene (2026-12-21).
+    "MaScene": ("removed: a scene is read from its file (pythontk.MaTextScene)", "0.33.0"),
+    "MaTextScene.expression": ("pythontk.MaExpression (an expression as its node holds it)", "0.33.0"),
+    "MaIk.stated": ("removed: Maya solves a chain as it opens the file", "0.33.0"),
+    "MaLanding.CURVES": ("pythontk.MaParts.CURVES", "0.33.0"),
+    "MaLanding.FIXED": ("pythontk.MaParts.FIXED", "0.33.0"),
+    "MaLanding.INFINITY": ("pythontk.MaParts.INFINITY", "0.33.0"),
+    "MaLanding.INTERPOLATIONS": ("pythontk.MaParts.INTERPOLATIONS", "0.33.0"),
+    "MaLanding.LINEAR": ("pythontk.MaParts.LINEAR", "0.33.0"),
+    "MaLanding.TANGENTS": ("pythontk.MaParts.TANGENTS", "0.33.0"),
+    "MaLanding.NEAREST": ("removed: a light lands as the one it is stated to be (pythontk.MaLights)", "0.33.0"),
+    # A material is written as the shader it is, by that shader's own row (2026-12-20).
+    "MaShading.SLOTS": ("pythontk.MaShaders.SHADER_ATTRS", "0.33.0"),
+    "MaShading.VALUES": ("pythontk.MaShaders.value_attrs", "0.33.0"),
+    "MaShading.TURNS": ("removed: a map's scale and bias are its reading's own", "0.33.0"),
+    "MaText.WIDTH": ("removed: a run is read by its type's own form (pythontk.MaText.row)", "0.33.0"),
+    # A glTF's clips that do not play are kept as every scene's are (2026-12-23).
+    "GltfToMa.CLIP": ("pythontk.MaKeyStash", "0.33.0"),
+    "GltfToMa.CURVES": ("pythontk.MaKeyStash", "0.33.0"),
+    "GltfToMa.KEYED": ("pythontk.MaKeyStash", "0.33.0"),
+    "GltfToMa.NODES": ("pythontk.MaKeyStash", "0.33.0"),
+    "TransferSections.empties": ("removed: a writer states its empties itself (pythontk.MaLanding.land's empties)", "0.33.0"),
+    "TransferSections.transforms": ("removed: each node is made of the file (pythontk.MaNodes.node_type)", "0.33.0"),
+    "TransferSections.curves": ("removed: a control lands as the curves it draws", "0.33.0"),
+    "TransferSections.visibility": ("removed: each node is made of the file (pythontk.MaNodes.undrawn)", "0.33.0"),
+    "TransferSections.keys": ("removed: a writer states its keys itself (pythontk.MaLanding.land's keys)", "0.33.0"),
+    "TransferSections.world": ("removed: the file states its sky dome (pythontk.MaReading.world)", "0.33.0"),
+    "TransferSections.rig": ("removed: the file states its rig (pythontk.MaReading.apparatus)", "0.33.0"),
+    "TransferSections.machinery": ("removed: the file states its rig (pythontk.MaReading.apparatus)", "0.33.0"),
+    "TransferSections.lightmap": ("pythontk.LightmapReturn.SPEC (its request section)", "0.33.0"),
+    # The file states what these sections did (2026-12-21).
+    "EmptyEntry": ("removed: the file states how an Empty draws (pythontk.MaNodes.look)", "0.33.0"),
+    "CurveEntry": ("removed: a control lands as the curves it draws (pythontk.MaNodes.splines)", "0.33.0"),
+    "WorldEntry": ("removed: the file states its sky (pythontk.MaSky)", "0.33.0"),
+    # A bake's request rides the bake's own document, not the transfer's (2026-12-18).
+    "HandoffManifest.LIGHTMAP": ("pythontk.LightmapReturn.SPEC (its request section)", "0.33.0"),
+    "BakeLightmapEntry": ("pythontk.LightmapReturn (its request section's LightmapRequest)", "0.33.0"),
+    # The vector a program computes with is the program form's, which a file's expression reads too.
+    "file_utils.ma_file.Vec": ("pythontk.RigProgram.Vec", "0.33.0"),
     # Where a light points is its node's own turn, which the file states (2026-12-17).
     "LightTransfer.AIM": ("removed: the file states the light node's own turn", "0.32.0"),
     "LightTransfer.RIGHT": ("removed: the file states the light node's own turn", "0.32.0"),
@@ -1050,6 +1317,8 @@ MOVED_NAMES = {
         "pythontk.core_utils.engines.shots.shot_apply.ShotApply.apply (objects_for)",
         "0.28.0",
     ),
+    # Tests alone called it (2026-12-29); one shot's move is a shift of one.
+    "ShotPlanner.plan_pivot_move": ("pythontk.ShotPlanner.plan_shift", "0.33.0"),
     "MeshConvert.OPTIMIZE_WORKERS": ("pythontk.ImgUtils.ENCODE_WORKERS", "0.28.0"),
     "PointerChannel.color_key": (
         "pythontk.file_utils.mesh_convert.glb.fades.PointerChannel.color_stops",
@@ -1071,7 +1340,7 @@ MOVED_NAMES = {
         "0.29.0",
     ),
     "REWRITTEN": (
-        "pythontk.ScriptRunner.run_script_to_artifact (a file the run creates)",
+        "pythontk.ScriptRunner.run_script_in_place (a file the run edits and saves over)",
         "0.29.0",
     ),
     "CREATED": (
@@ -1116,7 +1385,7 @@ MOVED_NAMES = {
     # per take, in seconds, so no curve proxy is staged in a scene, written
     # into an FBX, read off it or stripped from a GLB, and no build overlay
     # states a still write's curves: the write states the take it plays.
-    "Transport.parse": ("pythontk.SceneRecords.TRANSPORT.target_name (a curve names its target)", "0.31.0"),
+    "Transport.parse": ("pythontk.SceneRecords.VISIBILITY (a curve names its target)", "0.31.0"),
     "Transport.proxy_name": ("pythontk.SceneRecords.VISIBILITY (a curve names its target)", "0.31.0"),
     "Transport.marker": ("pythontk.SceneRecords.VISIBILITY (no proxy rides a file)", "0.31.0"),
     "Transport.separator": ("pythontk.SceneRecords.VISIBILITY (no proxy rides a file)", "0.31.0"),
@@ -1169,7 +1438,11 @@ MOVED_NAMES = {
     "MeshConvert.strip_glb_curve_proxies": ("pythontk.MeshConvert.record_curves (no proxy rides a file)", "0.31.0"),
     "MeshConvert.EFFECT_PREVIEW_KEY": ("pythontk.SceneRecords.VISIBILITY (a preview states a record)", "0.31.0"),
     "MeshConvert.CURVE_PROXY_MARKER": ("pythontk.SceneRecords.VISIBILITY (no proxy rides a file)", "0.31.0"),
-    "GlbFades.carriers": ("pythontk.SceneRecords.TRANSPORT.join", "0.31.0"),
+    "GlbFades.carriers": ("pythontk.core_utils.engines.scene_export.record_ids.RecordIds.find (by id)", "0.31.0"),
+    # Every reader finds an object by the id it carries (2026-12-29): no rule matches one by its name.
+    "Transport.join": ("pythontk.core_utils.engines.scene_export.record_ids.RecordIds.find (by id)", "0.35.0"),
+    "Transport.target_name": ("pythontk.SceneRecords.VISIBILITY (a curve's `target`, and `target_id` beside it)", "0.35.0"),
+    "NodeNames.TEXT": ("pythontk.core_utils.engines.scene_export.record_ids.RecordIds.TEXT", "0.35.0"),
     "ExportSnapshot.EXCLUDED": ("pythontk.HandoffRecord.EXCLUDED", "0.31.0"),
     # A payload goes with everything beside it under its name (2026-12-06).
     "HandoffBridge.PAYLOAD_SIDECARS": ("pythontk.TempArtifacts.reclaim", "0.31.0"),
@@ -1179,7 +1452,7 @@ MOVED_NAMES = {
     # A hand-off carries each hand-set curve whole where its file states no
     # keys (2026-12-14); an FBX states its steps itself.
     "HandoffManifest.STEPPED_KEYS": (
-        "pythontk.HandoffManifest.KEYS (each hand-set curve whole, where the carrier states no keys)",
+        "pythontk.MaLanding.land's keys (each hand-set curve whole, where the carrier states no keys)",
         "0.32.0",
     ),
     # A manifest is a generic sidecar document read by the transfer's template
@@ -1201,6 +1474,7 @@ MOVED_NAMES = {
     "HandoffManifest.unreadable": ("pythontk.Sidecar.unreadable", "0.32.0"),
     "HandoffManifest.version": ("pythontk.Sidecar.version", "0.32.0"),
     "HandoffManifest.write": ("pythontk.Sidecar.write", "0.32.0"),
+    "HandoffManifest.fold": ("pythontk.Sidecar.fold, with HandoffManifest.SPEC", "0.33.0"),
     # A transfer is a scene file of the receiver's own (2026-12-17), which states
     # its shared meshes and its shading groups: no section restates them.
     "HandoffManifest.INSTANCES": ("removed: the file states which objects share a mesh", "0.32.0"),
@@ -1213,6 +1487,15 @@ MOVED_NAMES = {
     # where it is built, and a conversion's cache is keyed by the code that makes it.
     "RigVerify.compare_frames": ("pythontk.RigVerify.compare (per frame; the worst is the largest)", "0.32.0"),
     "RigTransfer.capability_key": ("pythontk.CachedArtifact.code_key (what a cached conversion is keyed by)", "0.32.0"),
+    "ExportContext.HANDOFF": ("pythontk.ExportContext.PIPELINE (every write runs every producer; what the scene stored stands)", "0.33.0"),
+    "ExportContext.refreshes": ("removed: every mode refreshes every record", "0.33.0"),
+    "ExportContext.ships_stored": ("removed: a stored entry stands where nothing states another (pythontk.ExportSnapshot.compose)", "0.33.0"),
+    "LightmapRecord.withheld": ("removed: a producer refuses its own record (pythontk.ExportContext.withhold)", "0.33.0"),
+    "StoreWriteRefused": ("removed: a host's store makes room for the scene's carrier", "0.33.0"),
+    "SceneStoreBase.WriteRefused": ("removed: a host's store makes room for the scene's carrier", "0.33.0"),
+    "SceneStoreBase.discard_if_empty": ("removed: a write makes no carrier in the scene", "0.33.0"),
+    "ExportSnapshot.restore_scene_wide": ("removed: a write states its records in its file and never changes the scene's (pythontk.ExportSnapshot.compose)", "0.33.0"),
+    "RecordTransfer.rederive": ("removed: each write states the derived records", "0.33.0"),
 }
 
 bootstrap_package(globals(), include=DEFAULT_INCLUDE, moved=MOVED_NAMES)

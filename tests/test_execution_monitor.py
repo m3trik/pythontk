@@ -1,3 +1,4 @@
+import contextlib
 import functools
 import unittest
 import time
@@ -10,7 +11,7 @@ import tempfile
 from unittest.mock import MagicMock, patch
 from pythontk.core_utils.execution_monitor._execution_monitor import ExecutionMonitor
 from pythontk import ExecutionMonitor as PublicExecutionMonitor
-from pythontk import CancelScope
+from pythontk import AppLauncher, CancelScope
 from pythontk.core_utils.x11 import X11
 
 from conftest import BaseTestCase, find_mayapy
@@ -21,6 +22,18 @@ _SIDECAR = os.path.join(
 )
 _HAS_DISPLAY = sys.platform == "win32" or bool(os.environ.get("DISPLAY"))
 _NON_ASCII = "Zo\u00eb \u2605"  # a letter cp1252 holds, and one it cannot
+
+
+def setUpModule():
+    """The real spinners and dialogs open where no one sees them, not on the desktop of
+    whoever runs the suite. Elsewhere than on Windows a run brings a display of its own."""
+    global _unseen
+    _unseen = AppLauncher.hide_all() if sys.platform == "win32" else contextlib.nullcontext()
+    _unseen.__enter__()
+
+
+def tearDownModule():
+    _unseen.__exit__(None, None, None)
 
 
 def _sidecar_argv(call):
@@ -69,13 +82,20 @@ class TestExecutionMonitor(BaseTestCase):
         self.assertEqual(result, "success")
         callback.assert_not_called()
 
+    @staticmethod
+    def _until_called(callback, times, seconds=20):
+        """Go on until *callback* was called *times*: a busy machine calls it late."""
+        end = time.monotonic() + seconds
+        while callback.call_count < times and time.monotonic() < end:
+            time.sleep(0.02)
+
     def test_on_long_execution_slow_function(self):
         """Test that callback is triggered for slow functions."""
         callback = MagicMock(return_value=True)
 
         @ExecutionMonitor.on_long_execution(threshold=0.1, callback=callback)
         def slow_func():
-            time.sleep(0.3)
+            self._until_called(callback, 1)
             return "success"
 
         result = slow_func()
@@ -92,13 +112,12 @@ class TestExecutionMonitor(BaseTestCase):
             threshold=0.1, callback=callback, interval=0.1
         )
         def very_slow_func():
-            time.sleep(0.35)
+            self._until_called(callback, 3)
             return "success"
 
         result = very_slow_func()
         self.assertEqual(result, "success")
-        # Should be called roughly 3 times (0.1, 0.2, 0.3)
-        self.assertGreaterEqual(callback.call_count, 2)
+        self.assertGreaterEqual(callback.call_count, 3)
 
     def test_on_long_execution_no_interval(self):
         """Test that callback is triggered only once if interval is not set."""
@@ -649,7 +668,8 @@ class TestExecutionMonitor(BaseTestCase):
 
     def test_on_long_execution_blocking_on_thread_join(self):
         """Test that monitor can interrupt a main thread blocked on thread.join()."""
-        callback = MagicMock(return_value=False)
+        ready = threading.Event()  # on a busy machine the threshold passes before the try is entered
+        callback = MagicMock(side_effect=lambda *_, **__: not ready.wait(30))
 
         @ExecutionMonitor.on_long_execution(threshold=0.1, callback=callback)
         def blocking_func():
@@ -659,6 +679,7 @@ class TestExecutionMonitor(BaseTestCase):
             t = threading.Thread(target=worker)
             t.start()
             try:
+                ready.set()
                 t.join()  # This blocks main thread
             except KeyboardInterrupt:
                 return "interrupted"
@@ -670,10 +691,12 @@ class TestExecutionMonitor(BaseTestCase):
 
     def test_on_long_execution_from_thread_interrupts_main(self):
         """Test that using the monitor in a thread interrupts the main thread (limitation of _thread.interrupt_main)."""
-        callback = MagicMock(return_value=False)  # Return False to trigger interrupt
+        ready = threading.Event()  # on a busy machine the threshold passes before the try is entered
+        callback = MagicMock(side_effect=lambda *_, **__: not ready.wait(30))  # False triggers the interrupt
 
         @ExecutionMonitor.on_long_execution(threshold=0.1, callback=callback)
         def thread_func():
+            ready.wait(30)
             time.sleep(0.5)
             return "finished"
 
@@ -687,6 +710,7 @@ class TestExecutionMonitor(BaseTestCase):
         t.start()
 
         try:
+            ready.set()
             # Sleep in main thread to allow interrupt to be received
             # We need to sleep longer than the threshold
             time.sleep(1.0)
@@ -1296,10 +1320,14 @@ class TestExecutionMonitor(BaseTestCase):
 class TestSidecar(unittest.TestCase):
     """The out-of-process Tk half (``_sidecar.py``): indicator, dialog, watchdog."""
 
-    @staticmethod
-    def _dead_pid():
+    #: Seconds after which a program that should end by itself hangs: on a busy machine
+    #: Python alone takes many to start.
+    _HANG = 90
+
+    @classmethod
+    def _dead_pid(cls):
         proc = subprocess.Popen([sys.executable, "-c", "pass"])
-        proc.wait(timeout=10)
+        proc.wait(timeout=cls._HANG)
         return proc.pid
 
     def test_sidecar_is_self_contained(self):
@@ -1336,7 +1364,7 @@ class TestSidecar(unittest.TestCase):
             with open(hb, "w", encoding="utf-8") as f:
                 f.write("0")
             victim = subprocess.Popen(
-                [sys.executable, "-c", "import time; time.sleep(30)"]
+                [sys.executable, "-c", f"import time; time.sleep({2 * self._HANG})"]
             )
             try:
                 wd = subprocess.Popen(
@@ -1352,10 +1380,10 @@ class TestSidecar(unittest.TestCase):
                     ]
                 )
                 try:
-                    victim.wait(timeout=10)
+                    victim.wait(timeout=self._HANG)
                 except subprocess.TimeoutExpired:
                     self.fail("watchdog did not kill the stalled process")
-                self.assertEqual(wd.wait(timeout=5), 0)
+                self.assertEqual(wd.wait(timeout=self._HANG), 0)
             finally:
                 if victim.poll() is None:
                     victim.kill()
@@ -1417,7 +1445,7 @@ class TestSidecar(unittest.TestCase):
                     f"--stop-file={stop}",
                 ]
             )
-            self.assertEqual(wd.wait(timeout=10), 0)
+            self.assertEqual(wd.wait(timeout=self._HANG), 0)
 
     @unittest.skipUnless(_HAS_DISPLAY, "Requires a display (headless CI has no GUI)")
     def test_indicator_exits_when_parent_dies(self):
@@ -1429,7 +1457,7 @@ class TestSidecar(unittest.TestCase):
             stderr=subprocess.PIPE,
         )
         try:
-            _, err = proc.communicate(timeout=5)
+            _, err = proc.communicate(timeout=self._HANG)
         except subprocess.TimeoutExpired:
             proc.kill()
             self.fail("indicator outlived its (dead) parent")
@@ -1450,7 +1478,7 @@ class TestSidecar(unittest.TestCase):
             stderr=subprocess.PIPE,
         )
         try:
-            _, err = proc.communicate(timeout=5)
+            _, err = proc.communicate(timeout=self._HANG)
         except subprocess.TimeoutExpired:
             proc.kill()
             self.fail("dialog outlived its (dead) parent")

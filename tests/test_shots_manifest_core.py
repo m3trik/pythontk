@@ -2074,9 +2074,9 @@ class TestManifestEngine(unittest.TestCase):
         ripples = []
 
         class Seq(ShotSequencer):
-            def ripple_downstream(self, shot_id, after_frame, delta, carry_gap=True):
+            def ripple_downstream(self, shot_id, after_frame, delta):
                 ripples.append((self.store.shot_by_id(shot_id).name, after_frame, delta))
-                super().ripple_downstream(shot_id, after_frame, delta, carry_gap=carry_gap)
+                super().ripple_downstream(shot_id, after_frame, delta)
 
         class AudioMani(ShotManifest):
             def _measure_audio(self, obj):
@@ -4240,6 +4240,112 @@ class TestReapplyObject(unittest.TestCase):
         host.reapply_object(host.pair([step]).shots["A01"], door)
         self.assertEqual(host.anchors, [0.0, 0.5, 1.0])
         self.assertEqual(host.curve, built)
+
+
+class TestHostBehaviors(unittest.TestCase):
+    """A host names the ``Behaviors`` bound to its scene (``_behaviors``); what a
+    manifest keys, verifies and sizes through them is the engine's."""
+
+    class _Bound:
+        """A host's ``Behaviors``, noting how each call was made."""
+
+        def __init__(self):
+            self.asked = {}
+
+        def __getattr__(self, name):
+            def call(*args, **kwargs):
+                self.asked[name] = args, kwargs
+                return name
+
+            return call
+
+    def setUp(self):
+        self.store = ShotStore()
+        self.shot = self.store.define_shot("A01", 10.0, 50.0, objects=["door"])
+        self.bound = bound = self._Bound()
+
+        class Host(ShotManifest):
+            def _behaviors(self):
+                return bound
+
+            def _resolve_fps(self):
+                return 30.0
+
+        self.host = Host(self.store, disabled_behaviors=["show"], marked_behaviors=["hide"])
+
+    def test_with_no_scene_nothing_is_keyed_and_nothing_flagged(self):
+        pure = ShotManifest(self.store)
+        self.assertIsNone(pure._behaviors())
+        self.assertEqual(pure.apply_behaviors(), {"applied": [], "skipped": []})
+        self.assertEqual(pure._apply_one("door", "show", 10.0, 50.0), [])
+        self.assertTrue(pure._verify_behavior("door", "show", 10.0, 50.0))
+
+    def test_a_build_keys_through_the_hosts_from_the_scenes_recipe(self):
+        self.assertEqual(self.host.apply_behaviors(), "apply_to_shots")
+        (shots,), asked = self.bound.asked["apply_to_shots"]
+        self.assertEqual([s.name for s in shots], ["A01"])
+        self.assertIs(asked["store"], self.store)
+        self.assertEqual(asked["skip_behaviors"], {"show", "hide"})
+        self.assertEqual(asked["resolve_fn"]("door"), self.host._resolve_object("door")[0])
+
+        asked["apply_fn"]("door", "highlight", 10.0, 50.0, anchor_override=0.5)
+        self.assertEqual(
+            self.bound.asked["apply_behavior"],
+            (
+                ("door", "highlight", 10.0, 50.0),
+                {"recipe": self.host.recipe, "fps": 30.0, "anchor_override": 0.5},
+            ),
+        )
+
+    def test_a_build_asks_the_ledger_whose_a_key_is(self):
+        self.host.apply_behaviors()
+        asked = self.bound.asked["apply_to_shots"][1]
+        with patch.object(self.host, "unowned_keys", return_value=[("door.v", 12.0)]) as unowned:
+            self.assertIs(asked["conflict_fn"]("door", "highlight", 10.0, 50.0), True)
+        unowned.assert_called_once_with("door", "highlight", 10.0, 50.0)
+        with patch.object(self.host, "release_authored", return_value=2) as release:
+            self.assertEqual(asked["release_fn"](self.shot, "door", "highlight"), 2)
+        release.assert_called_once_with(self.shot.shot_id, "door", "highlight")
+
+    def test_one_behavior_is_keyed_and_verified_through_the_hosts(self):
+        keyed = self.host._apply_one("door", "highlight", 10.0, 50.0, fps=30.0)
+        self.assertEqual(keyed, "apply_behavior")
+        self.assertEqual(
+            self.bound.asked["apply_behavior"],
+            (("door", "highlight", 10.0, 50.0), {"fps": 30.0}),
+        )
+        seen = self.host._verify_behavior("door", "highlight", 10.0, 50.0, anchor_override=1.0)
+        self.assertEqual(seen, "verify_behavior")
+        self.assertEqual(
+            self.bound.asked["verify_behavior"],
+            (
+                ("door", "highlight", 10.0, 50.0),
+                {"anchor_override": 1.0, "recipe": self.host.recipe, "fps": 30.0},
+            ),
+        )
+
+    def test_a_build_asks_the_hosts_rate_once(self):
+        asked = []
+
+        class Host(ShotManifest):
+            def _scene_fps(self):
+                asked.append(1)
+                return 25.0
+
+        host = Host(self.store)
+        self.assertEqual([host._resolve_fps(), host._resolve_fps()], [25.0, 25.0])
+        self.assertEqual(len(asked), 1)
+        host.update([])
+        host._resolve_fps()
+        self.assertEqual(len(asked), 2, "the next build reads it again")
+        self.store.scene_fps = 48.0
+        self.assertEqual(ShotManifest(self.store)._resolve_fps(), 48.0)
+
+    def test_an_audio_step_grows_to_the_hosts_own_length(self):
+        clip = [BuilderObject("vo", kind="audio", source_path="x.wav")]
+        with patch.object(self.host, "_measure_audio", side_effect=AssertionError):
+            self.assertEqual(self.host._audio_grow_duration(clip), "compute_duration")
+        self.assertEqual(self.bound.asked["compute_duration"], ((clip,), {"fallback": 0.0}))
 
 
 class TestRecipeOwnership(unittest.TestCase):

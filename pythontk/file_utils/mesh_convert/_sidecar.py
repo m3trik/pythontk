@@ -23,6 +23,7 @@ from typing import (
     Any,
     Callable,
     Dict,
+    FrozenSet,
     Iterable,
     Iterator,
     List,
@@ -38,15 +39,14 @@ from typing import (
 # the node stamps a record restates are the bake's and the rig plan's, all
 # read at class definition.
 from pythontk.core_utils.engines.scene_export.handoff_record import HandoffRecord
+from pythontk.core_utils.engines.scene_export.record_ids import RecordIds
 from pythontk.core_utils.engines.scene_export.scene_records import (
     RecordSpec,
     Scope,
     SceneRecords,
 )
 from pythontk.core_utils.engines.scene_export.scene_store import SceneStoreBase
-from pythontk.file_utils.mesh_convert._lightmaps import _Lightmaps
 from pythontk.file_utils.mesh_convert.glb.edit import GlbEdit, GlbTarget
-from pythontk.geo_utils.articulation.plan import ArticulationPlan
 
 logger = logging.getLogger(__name__)
 
@@ -138,6 +138,10 @@ class _Sidecar:
             extras = node.get("extras")
             if not isinstance(extras, dict):
                 continue
+            if SceneStoreBase.is_carrier(node.get("name"), Scope.PRIVATE):
+                del node["extras"]
+                changed.add(index)
+                continue
             carrier = SceneStoreBase.is_carrier(node.get("name"))
             # A native glTF export's records and markers sit at the top.
             drop = [key for key in extras if ours(key, carrier)]
@@ -164,6 +168,20 @@ class _Sidecar:
             if not extras:
                 del node["extras"]
         notes = 0
+        # A native glTF export states a scene's own properties on the scene: the
+        # host's private carrier, and the records an older file kept at the top.
+        for scene in gltf.get("scenes") or []:
+            extras = scene.get("extras")
+            private = [
+                key
+                for key in (extras if isinstance(extras, dict) else ())
+                if key in self._PRIVATE_KEYS or SceneStoreBase.is_carrier(key, Scope.PRIVATE)
+            ]
+            for key in private:
+                del extras[key]
+            if private and not extras:
+                del scene["extras"]
+            notes += bool(private)
         for kind, key in (("materials", "fromFBX"),):
             for item in gltf.get(kind) or []:
                 extras = item.get("extras") if isinstance(item, dict) else None
@@ -191,7 +209,7 @@ class _Sidecar:
                 for index, node in enumerate(gltf.get("nodes") or [])
                 if index not in bare
                 and index != keep
-                and SceneStoreBase.is_carrier(node.get("name"))
+                and any(SceneStoreBase.is_carrier(node.get("name"), scope) for scope in Scope)
                 and not any(k in node for k in ("mesh", "camera", "skin"))
                 and "KHR_lights_punctual" not in (node.get("extensions") or {})
                 and not set(node.get("children") or ()) - bare
@@ -204,29 +222,32 @@ class _Sidecar:
     #: native glTF export's top-level node extras name on a carrier
     #: (:meth:`strip_fbx_records`).
     _RECORD_KEYS = frozenset(spec.key for spec in SceneRecords.deliverable())
+    #: Every record that stays in its scene, whatever file is written of it.
+    _PRIVATE_KEYS = frozenset(spec.key for spec in SceneRecords.private())
     #: The user properties a host writes on every node of its own accord,
     #: never an artist's: Maya's current UV set, 3ds Max's object handle.
     #: Every other user property is content (:meth:`strip_fbx_records`).
     HOST_PROPERTIES = frozenset({"currentUVSet", "MaxHandle"})
-    #: The node stamps a record states whole, in a host's own form: a baked
-    #: object's marker (its ``lightmaps`` entry) and an articulated rig's
-    #: plan (its ``articulation`` record). No reader of the format reads
-    #: them, and neither host's own import builds a working rig from the
-    #: plan (measured 2026-12-09), so a delivery leaves both out: the GLB
+    #: The stamps a record states whole (``HandoffRecord.restated_properties``),
+    #: which a delivery leaves out: the GLB
     #: (:meth:`strip_fbx_records`) as the FBX
-    #: (``MeshConvert.finish_fbx_deliverable``). A host's other node
-    #: attributes stay: its own import reads them back.
-    RESTATED_PROPERTIES = frozenset(
-        {_Lightmaps.LIGHTMAP_INFO_KEY, ArticulationPlan.DATA_ATTR}
-    )
+    #: (``MeshConvert.finish_fbx_deliverable``). A host's other attributes
+    #: stay: its own import reads them back.
+    RESTATED_PROPERTIES = HandoffRecord.restated_properties()
 
     def finish_glb(
         self,
         glb: GlbTarget,
         rendering: Optional[Mapping[str, Mapping[str, Any]]] = None,
+        records: Optional[Mapping[str, str]] = None,
+        marks: Iterable[str] = (),
     ) -> bool:
         with self._mc.open_glb(glb) as edit:
-            changed = self._mc._lift_scene_blocks(edit.gltf)
+            changed = self._drop_marks(edit.gltf, frozenset(marks))
+            if records is not None:
+                self._state_glb_records(edit.gltf, records)
+                edit.dirty = True
+            changed = self._mc._lift_scene_blocks(edit.gltf) or changed
             changed = bool(self._carry_glb_records(edit.gltf)) or changed
             # The audio record's digests name only the sounds the file carries
             # (a native export's carrier states the FBX's).
@@ -244,6 +265,43 @@ class _Sidecar:
             if changed:
                 edit.dirty = True
             return changed
+
+    @staticmethod
+    def _drop_marks(gltf: dict, marks: FrozenSet[str]) -> bool:
+        """Take the properties *marks* out of the extras of everything *gltf* lists; whether
+        any was there."""
+        lights = (gltf.get("extensions") or {}).get("KHR_lights_punctual") or {}
+        found = False
+        for listed in (*gltf.values(), *lights.values()) if marks else ():
+            for item in listed if isinstance(listed, list) else ():
+                extras = item.get("extras") if isinstance(item, dict) else None
+                held = marks.intersection(extras) if isinstance(extras, dict) else ()
+                for key in held:
+                    del extras[key]
+                if held and not extras:
+                    del item["extras"]
+                found = found or bool(held)
+        return found
+
+    @staticmethod
+    def _state_glb_records(gltf: dict, records: Mapping[str, str]) -> None:
+        """Make *records* (``{key: text}``) what *gltf* states, on the scene's
+        carrier node (made where none stands): every record a carrier or the
+        root holds is taken out first, a module's too, and the stamp of the ids
+        they pointed by (:meth:`_point_glb_records` draws this file's).
+        ``FbxMedia.state_records``, for a GLB."""
+        ours = {*SceneRecords.carried_keys(), RecordIds.KEY}
+        nodes = [n for n in gltf.get("nodes") or [] if SceneStoreBase.is_carrier(n.get("name"))]
+        for holder in (gltf, *nodes):
+            extras = holder.get("extras")
+            if isinstance(extras, dict):
+                for key in ours.intersection(extras):
+                    del extras[key]
+                if not extras:
+                    del holder["extras"]
+        if records:
+            node = gltf["nodes"][SceneRecords.glb_carrier(gltf, create=True)]
+            node["extras"] = {**GlbEdit.extras_of(node), **records}
 
     def _lift_scene_blocks(self, gltf: dict) -> bool:
         """Move each block of ours from the first scene's extras to the
@@ -366,6 +424,7 @@ class _Sidecar:
                     del extras[key]
                 if not extras:
                     holder.pop("extras", None)
+            self._drop_data_export_channel(gltf, RecordIds.KEY, ("nodes", "meshes"))  # which only they point by
             self._mc._remove_glb_nodes(gltf, self._bare_carriers(gltf))
             dropped.discard(HandoffRecord.KEY)
             note = HandoffRecord.glb_note(gltf)
@@ -379,13 +438,49 @@ class _Sidecar:
     #: as the GLB's note says it (``left_out``).
     NOT_CARRIED = "not carried by this conversion"
 
+    def _point_glb_records(self, edit: "GlbEdit") -> bool:
+        """Point the records the open GLB holds at its nodes by the ids each
+        carries (:class:`RecordIds`), an entry of its ``extras``, whatever id it
+        held as a user property of its source gone; under the stamp the file
+        states (``SceneRecords.glb_load``), one of its own where it states none.
+        Idempotent.
+
+        Returns:
+            Whether it changed the file.
+        """
+        gltf, key = edit.gltf, RecordIds.KEY
+        nodes, root = gltf.get("nodes") or [], GlbEdit.extras_of(gltf)
+        records = {s.key: root[s.key] for s in SceneRecords.glb_records() if s.key in root}
+        held = [GlbEdit.user_property(node, key) for node in nodes]
+        stated = self._mc._media.record_ids(gltf).state(records, root.get(key))
+        now = {**stated.records, **({key: stated.stamp} if stated.stamp else {})}
+        changed = [stated.ids.get(index) for index in range(len(nodes))] != held
+        changed = changed or any(key in GlbEdit.extras_of(mesh) for mesh in gltf.get("meshes") or [])
+        changed = changed or any(root.get(name) != value for name, value in now.items())
+        for node in self._drop_data_export_channel(gltf, key, ("nodes", "meshes")):
+            if not node["extras"]:
+                del node["extras"]
+        for index, id in stated.ids.items():
+            extras = nodes[index].setdefault("extras", {})
+            if isinstance(extras, dict):  # a list or a text is a person's own, and holds no property
+                extras[key] = id
+        if now:
+            gltf["extras"].update(now)
+        elif key in root:
+            del gltf["extras"][key]
+            changed = True
+        if changed:  # said once for a file, however often it is finished
+            stated.say(logger, edit.path)
+        return changed
+
     def _finish_glb_handoff(
         self,
         edit: "GlbEdit",
         rendering: Optional[Mapping[str, Mapping[str, Any]]] = None,
     ) -> bool:
         """State the open GLB's ``rendering`` record and its note from the
-        records the file holds now.
+        records the file holds now, each pointing at its nodes by id
+        (:meth:`_point_glb_records`).
 
         The ``rendering`` record: the export's choices, read back off the
         lighting the file was approved under (:meth:`HandoffRecord.overrides`
@@ -417,6 +512,7 @@ class _Sidecar:
             Whether it changed the file.
         """
         gltf = edit.gltf
+        changed = self._point_glb_records(edit)
         spec = SceneRecords.RENDERING
         extras = gltf.get("extras") if isinstance(gltf.get("extras"), dict) else {}
         held = {
@@ -435,7 +531,6 @@ class _Sidecar:
             for section, fields in (rendering or {}).items():
                 overrides.setdefault(section, {}).update(fields)
             lighting = HandoffRecord.rendering_record(overrides or None, held)
-        changed = False
         if lighting is not None and lighting != stated:
             SceneRecords.put_glb_block(gltf, spec, lighting)
             changed = True
@@ -944,12 +1039,12 @@ class _Sidecar:
         extras[key] = value if isinstance(value, str) else json.dumps(value)
 
     @staticmethod
-    def _drop_data_export_channel(gltf: dict, key: str) -> List[dict]:
+    def _drop_data_export_channel(gltf: dict, key: str, kinds: Sequence[str] = ("nodes",)) -> List[dict]:
         """Remove the *key* channel from every node, in both on-disk shapes
         :meth:`data_export_channel` reads; the nodes that held one, in file
-        order."""
+        order. An object's id a host copies onto its mesh too (*kinds*)."""
         held: List[dict] = []
-        for node in gltf.get("nodes") or []:
+        for node in (node for kind in kinds for node in gltf.get(kind) or []):
             extras = node.get("extras") if isinstance(node, dict) else None
             if not isinstance(extras, dict):
                 continue

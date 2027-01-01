@@ -15,7 +15,7 @@ design:
 
 - **Typed methods** (:meth:`MeshOps.measure`, :meth:`~MeshOps.clean`,
   :meth:`~MeshOps.remesh`, :meth:`~MeshOps.decimate`,
-  :meth:`~MeshOps.compare`, :meth:`~MeshOps.lods`,
+  :meth:`~MeshOps.compare`, :meth:`~MeshOps.fit`, :meth:`~MeshOps.lods`,
   :meth:`~MeshOps.bake_vertex_color`) — the
   contract-bearing API: validated, documented, stable.
 - **The** :data:`OPS` **registry** — curated single-filter operators with
@@ -37,6 +37,7 @@ from typing import Any, Dict, FrozenSet, List, Optional, Tuple
 from pythontk.core_utils.help_mixin import HelpMixin
 from pythontk.file_utils.lod_chain import LodChain
 from pythontk.file_utils.mesh_reduction import MeshReduction
+from pythontk.geo_utils.shape_check import ShapeCheck
 
 logger = logging.getLogger(__name__)
 
@@ -253,6 +254,40 @@ class _MeshOpsInternal:
             )
 
     @staticmethod
+    def _is_file_name(texture: str) -> bool:
+        """Whether PyMeshLab can write *texture*: a picture inside a GLB is ``texture_0``, of no format."""
+        return bool(os.path.splitext(texture)[1])
+
+    @classmethod
+    def _write_picture(cls, ms, folder: str, mesh_name: str) -> Optional[str]:
+        """Write the picture a GLB held into *folder*, as ``<mesh>_texture_0.png``, and have the mesh
+        name that file; one already there is kept. PyMeshLab renames a mesh's one texture, not one
+        of several: of those the UVs are kept, and it is said.
+
+        Returns:
+            The name of the file it wrote, or ``None``.
+        """
+        textures = ms.current_mesh().textures() or {}
+        pictures = [n for n in textures if not cls._is_file_name(n)]
+        if not pictures:
+            return None
+        if len(textures) > 1:
+            logger.warning(
+                "%s holds %d pictures, which PyMeshLab can write only from files of their own; the output "
+                "carries none. Export it with its textures beside it to keep them.",
+                mesh_name,
+                len(pictures),
+            )
+            return None
+        name = f"{os.path.splitext(mesh_name)[0]}_{pictures[0]}.png"
+        file = os.path.join(folder, name)
+        wrote = not os.path.exists(file)
+        if wrote:
+            textures[pictures[0]].save(file)
+        ms.set_texture_per_mesh(textname=file)
+        return name if wrote else None
+
+    @staticmethod
     def _save_mesh(ms, output_path: str, source_path: Optional[str] = None) -> None:
         """Write *ms*'s current mesh, never over an image already there: a
         MeshLab save writes the mesh's textures beside the output, so one
@@ -264,9 +299,14 @@ class _MeshOpsInternal:
             source_path: The mesh the textures came with: an image beside the
                 output that is the one beside it is the mesh's own.
         """
-        # A texture PyMeshLab could not read is a blank stand-in, never written out.
-        names = [n for n in ms.current_mesh().textures() or {} if n != _MeshOpsInternal._UNREAD_TEXTURE]
         beside = os.path.dirname(output_path)
+        held = _MeshOpsInternal._write_picture(ms, beside, os.path.basename(source_path or output_path))
+        # A texture PyMeshLab could not read is a blank stand-in, never written out.
+        names = [
+            n
+            for n in ms.current_mesh().textures() or {}
+            if n != _MeshOpsInternal._UNREAD_TEXTURE and _MeshOpsInternal._is_file_name(n)
+        ]
         origin = os.path.dirname(os.path.abspath(source_path)) if source_path else None
 
         def own(name: str) -> bool:
@@ -280,7 +320,7 @@ class _MeshOpsInternal:
         if not there:
             ms.save_current_mesh(output_path, save_textures=bool(names))
             return
-        foreign = sorted(n for n in there if not own(n))
+        foreign = sorted(n for n in there if n != held and not own(n))
         if foreign:
             logger.warning(
                 "%s: %s beside it is another image of the same name; it is kept, "
@@ -769,6 +809,39 @@ class MeshOps(HelpMixin, _MeshOpsInternal):
             result["heatmap_range"] = top
         return result
 
+    # ------------------------------------------------------------ place
+    @classmethod
+    def fit(cls, input_path: str, reference_path: str, output_path: str) -> Dict[str, Any]:
+        """Lay ``input_path`` in ``reference_path``'s place: one scale, never a stretch or a turn.
+
+        For two meshes of one object that a tool gave another size and origin: a mesh generated
+        from pictures of a model, a scan and its CAD. Their boxes' diagonals set the scale and
+        their centers the place, so both must face the same way and hold the whole object.
+        Measured on two generated parts, that lay within 0.4% of a closest-point fit, where
+        PyMeshLab's own (``compute_matrix_by_icp_between_meshes``) strayed up to 1%.
+        :meth:`compare` then says how far apart the two surfaces lie.
+
+        Returns:
+            ``path``, the ``scale`` and the 4x4 ``matrix`` that was applied, the move in its
+            last column.
+        """
+        import numpy as np
+
+        output_path = cls._check_save_ext(os.path.abspath(output_path))
+        with cls.session(reference_path) as reference:
+            there = reference.mesh_set.current_mesh().bounding_box()
+            size, center = there.diagonal(), there.center()
+        with cls.session(input_path) as s:
+            here = s.mesh_set.current_mesh().bounding_box()
+            if not (here.diagonal() > 0 and size > 0):
+                flat = input_path if size > 0 else reference_path
+                raise ValueError(f"{os.path.basename(flat)} has no size to fit by: its points are all in one place.")
+            scale = size / here.diagonal()
+            matrix = np.diag([scale, scale, scale, 1.0])
+            matrix[:3, 3] = np.subtract(center, np.multiply(here.center(), scale))
+            s.apply("set_matrix", transformmatrix=matrix)
+            return {"path": s.save(output_path), "scale": scale, "matrix": matrix.tolist()}
+
     # ------------------------------------------------------------ repair
     @classmethod
     def clean(
@@ -913,8 +986,8 @@ class MeshOps(HelpMixin, _MeshOpsInternal):
         Two ways to say how coarse: a ladder (*levels*, *ratio*: each level a
         share of the last's triangles, :meth:`LodChain.ladder`), or *budgets*
         -- the largest deviation from LOD0 each lower level may have, in the
-        file's units, rising -- met by measurement: each level's measured
-        peak stays within its budget, at a triangle count within
+        file's units, rising -- met by measurement, at the samples and at every
+        vertex of both (``ShapeCheck.stray``): at a triangle count within
         :attr:`MeshReduction.TARGET_TOLERANCE` of the lightest that does
         (:meth:`MeshReduction.lightest`, the search every reducer's caller
         shares), since no simplifier's own error bound holds (measured
@@ -934,7 +1007,8 @@ class MeshOps(HelpMixin, _MeshOpsInternal):
 
         Returns:
             One dict per level, LOD0 first: ``level``, ``path``,
-            ``triangles``, ``peak`` and ``mean`` (deviation from LOD0).
+            ``triangles``, ``peak`` and ``mean`` (deviation from LOD0, at
+            :meth:`compare`'s samples; a budgeted level's peak at every vertex too).
         """
         if budgets is not None:
             budgets = [float(b) for b in budgets]
@@ -956,22 +1030,32 @@ class MeshOps(HelpMixin, _MeshOpsInternal):
         targets = LodChain.ladder(top, levels, ratio) if budgets is None else None
         os.makedirs(out_dir, exist_ok=True)
         cls._save_mesh(ms, lod0, src)
+        top_mesh = ms.current_mesh()
+        original = (
+            None if budgets is None else ShapeCheck(top_mesh.vertex_matrix(), top_mesh.face_matrix())
+        )
         ms.clear()  # LOD0 is on disk: every level reads it there (a scan can be GBs)
         chain: List[Dict[str, Any]] = [
             {"level": 0, "path": lod0, "triangles": top, "peak": 0.0, "mean": 0.0}
         ]
 
-        def level(index: int, target: int) -> Dict[str, Any]:
+        def level(index: int, target: int, budget: Optional[float] = None) -> Dict[str, Any]:
             path = os.path.join(out_dir, f"{stem}_LOD{index}{ext}")
             cls.decimate(lod0, path, target_faces=max(4, int(target)))
             measured = cls.compare(path, lod0, sample_num=sample_num)
-            check = pml.MeshSet()
-            check.load_new_mesh(path)
+            made = pml.MeshSet()
+            made.load_new_mesh(path)
+            mesh, peak = made.current_mesh(), measured["hausdorff_peak"]
+            if budget is not None and peak <= budget:
+                # Its samples may have missed a spike: every vertex is asked, at a precision that
+                # stops there. A finer one can take minutes a level on a scan, or never settle.
+                surface = mesh.vertex_matrix(), mesh.face_matrix()
+                peak = max(peak, original.stray(*surface, precision=1.0) * original.size / 100)
             return {
                 "level": index,
                 "path": path,
-                "triangles": check.current_mesh().face_number(),
-                "peak": measured["hausdorff_peak"],
+                "triangles": mesh.face_number(),
+                "peak": peak,
                 "mean": measured["hausdorff_mean"],
             }
 
@@ -990,7 +1074,7 @@ class MeshOps(HelpMixin, _MeshOpsInternal):
                 LodChain.MIN_TRIANGLES - 1,
                 above,
                 budget,
-                lambda count, index=index: level(index, count),
+                lambda count, index=index, budget=budget: level(index, count, budget),
                 lambda found: (found["triangles"], found["peak"]),
                 discard,
             )

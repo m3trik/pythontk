@@ -13,6 +13,12 @@ person opened: it runs the call in an instance the tooling launched and owns
 it there to :class:`PureOperationHost` directly (never back to a catalog,
 which would route it to a runner again) and returns its :class:`Outcome`.
 The Protocol cannot enforce that; each runner's own tests do.
+
+An application that is a service (already up, here or on another machine, taking
+work over the network from whoever sends it) registers no runner. The tooling
+starts no instance of it and runs no code inside it; the client that talks to it
+is plain Python, so its operations name no host and run in this process, where
+their ``ctx`` carries the plan, the progress and the cancel.
 """
 
 from __future__ import annotations

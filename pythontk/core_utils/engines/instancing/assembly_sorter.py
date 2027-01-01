@@ -5,9 +5,9 @@
 DCC-neutral clustering behind auto-instancing's ``separate_combined`` flow:
 given per-part features (bbox, topology counts, world surface area, center,
 material key), decide which parts belong to which copy of a repeated
-assembly. The DCC adapters (mayatk/blendertk ``AssemblyReconstructor``)
-extract the features and turn the returned index groups into scene
-groups/parents; everything here is pure feature-dict math.
+assembly. ``AssemblyReconstructorBase`` extracts the features and turns the
+returned index groups into scene groups; everything here is pure
+feature-dict math.
 
 Part-feature contract — each part is a dict with:
 

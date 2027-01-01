@@ -561,7 +561,7 @@ class TestUsdSource(GlbPipelineTestCase):
             lightmap_dirs=["D:/maps"],
             shadow_dirs=["D:/shadows"],
             rendering={"lighting": {"exposure": 1.0}},
-            data_export={"render_effects": {"version": 3}},
+            data_export={"render_effects": {"version": 4}},
             lights=lights,
             texture_params={"image_format": "WEBP", "max_size": 64},
         )
@@ -572,7 +572,7 @@ class TestUsdSource(GlbPipelineTestCase):
         self.assertEqual(dials["lightmap_dirs"], ["D:/maps"])
         self.assertEqual(dials["shadow_dirs"], ["D:/shadows"])
         self.assertEqual(dials["rendering"], {"lighting": {"exposure": 1.0}})
-        self.assertEqual(dials["data_export"], {"render_effects": {"version": 3}})
+        self.assertEqual(dials["data_export"], {"render_effects": {"version": 4}})
         self.assertIs(dials["lights"], lights)
         self.assertEqual(built["lightmaps"]["bound"], 1)
         self.assertEqual(built["data_export"], ["render_effects"])

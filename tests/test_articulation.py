@@ -589,10 +589,10 @@ def _tube(p0, p1, radius, rings=6, sides=10):
     length = math.sqrt(sum(v * v for v in axis))
     u = [v / length for v in axis]
     helper = (0.0, 0.0, 1.0) if abs(u[2]) < 0.9 else (1.0, 0.0, 0.0)
-    e1 = ArticulationModel._cross(u, helper)
+    e1 = ptk.MathUtils.cross_product(u, helper)
     n1 = math.sqrt(sum(v * v for v in e1))
     e1 = [v / n1 for v in e1]
-    e2 = ArticulationModel._cross(u, e1)
+    e2 = ptk.MathUtils.cross_product(u, e1)
     pts = []
     for i in range(rings):
         c = [a + (b - a) * i / (rings - 1) for a, b in zip(p0, p1)]
@@ -918,13 +918,13 @@ class TestRecordShape(unittest.TestCase):
         # One layout, two containers: a GLB carries the record itself.
         self.assertTrue(ptk.SceneRecords.ARTICULATION.glb_verbatim)
 
-    def test_v2_is_in_glTFs_frame_with_an_anchor_on_every_joint(self):
+    def test_it_is_in_glTFs_frame_with_an_anchor_on_every_joint(self):
         """Articulation v2 (2026-11-08): every joint carries ``anchor: {t,
         q}`` (required; the identity by default), the record is in glTF's
         frame (meters), a GLB carries it as it stands, and a version 1 record
         is refused, its version's help naming the fix. Added: 2026-11-08"""
         spec = ptk.SceneRecords.ARTICULATION
-        self.assertEqual(spec.version, 2)
+        self.assertEqual(spec.version, 3)
         self.assertFalse(spec.in_frame)  # its degrees: outside_frame (2026-12-05)
         self.assertTrue(spec.glb_verbatim)
         schema = ptk.ArticulationRecord.json_schema()["$defs"]

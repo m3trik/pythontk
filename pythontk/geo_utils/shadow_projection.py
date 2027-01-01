@@ -52,13 +52,18 @@ readable by both.
 
 from __future__ import annotations
 
+import hashlib
 import math
 import random
-from typing import Any, Dict, NamedTuple, Optional, Sequence, Tuple
+from typing import Any, Dict, Iterable, NamedTuple, Optional, Sequence, Tuple
 
 import numpy as np
 
 Vec2 = Tuple[float, float]
+Vec3 = Tuple[float, float, float]
+#: Where a source stands from a contact: the unit direction, and how far
+#: (:meth:`ShadowProjection.source_bearing`).
+Bearing = Tuple[Vec3, float]
 Rect = Tuple[float, float, float, float]  # (u_lo, u_hi, w_lo, w_hi)
 
 
@@ -159,6 +164,21 @@ class ShadowProjection:
     #: Default exponent of the fade's elongation falloff (:meth:`fade`); the
     #: DCC ``falloffPower`` attr.
     DEFAULT_FALLOFF_POWER = 1.2
+    #: Degrees of bearing past which a silhouette is reported stale.
+    STALE_DEG = 10.0
+    #: A rig that follows its source draws its silhouette again once the
+    #: source has moved this many degrees of bearing, or this fraction of its
+    #: distance: tight enough to read as live, loose enough that a nudge does
+    #: not rewrite the image.
+    FOLLOW_DEG = 2.0
+    FOLLOW_DISTANCE = 0.1
+    #: ``|det|`` of a contact frame's axes below which nothing can be measured
+    #: in it, one flat axis stood up first (:meth:`_solid`): two axes at 0, or
+    #: a uniform scale under 1e-6.
+    DEGENERATE_FRAME = 1.0e-18
+    #: The part of a frame's largest extent its smallest is flat under. A host
+    #: keeps a scale of 0, or clamps it to 1e-12.
+    FLAT_FRAME = 1.0e-6
     EPS = 1.0e-6
 
     @staticmethod
@@ -219,6 +239,179 @@ class ShadowProjection:
         far = cls.FAR_FACTOR * max(float(scale), 1e-3)
         c = np.asarray(contact, dtype=float).reshape(3)
         return tuple(float(v) for v in (c - d * far))
+
+    # -------------------------------------------------------------- measure
+    @classmethod
+    def footprint(cls, low, high, up: int = 1) -> Tuple[Vec3, float, float]:
+        """The bounding cylinder :meth:`model` projects, off an occluder's
+        world bounds *low* to *high*.
+
+        Returns:
+            ``(contact, radius, height)``: the center of its underside, half
+            its footprint's diagonal, and how tall it stands, the last two
+            never under 0.001 (a flat or point-like occluder divides by them).
+        """
+        up, (a, b) = int(up), cls.horizontal_axes(up)
+        contact = [(float(lo) + float(hi)) / 2.0 for lo, hi in zip(low, high)]
+        contact[up] = float(low[up])
+        radius = 0.5 * math.hypot(high[a] - low[a], high[b] - low[b])
+        return tuple(contact), max(radius, 0.001), max(float(high[up] - low[up]), 0.001)
+
+    @classmethod
+    def is_flat(cls, frame) -> bool:
+        """Whether a 4x4 *frame*, its axes in the rows or in the columns, is flat
+        in exactly one direction (:attr:`FLAT_FRAME`): what hangs in it still
+        casts, but it no longer tells how tall that stood. Measured off the axes
+        together: under a turned parent none of the three is short, they only
+        share a plane."""
+        sizes = np.linalg.svd(np.asarray(frame, dtype=float)[:3, :3], compute_uv=False)
+        small = cls.FLAT_FRAME * sizes[0]
+        return bool(sizes[2] <= small < sizes[1])
+
+    @classmethod
+    def _solid(cls, frame, up: int) -> np.ndarray:
+        """*frame*, or while it is flat (:meth:`is_flat`) a copy stood up: square
+        to the two directions it has left, as far as the shorter of them, to the
+        side its *up* axis leaves the ground by, which a mirrored set shares with
+        any other; where it is not that axis that is flat, to the right-handed
+        one. A flat frame has no inverse, or one with terms near 1e12, which read
+        float noise as another layout at each place the set is carried to. Any
+        other frame comes back as it is, so what saved scenes hold of it stands."""
+        frame = np.asarray(frame, dtype=float)
+        if not cls.is_flat(frame):
+            return frame
+        left, sizes, right = np.linalg.svd(frame[:3, :3])
+        solid = frame.copy()
+        side = left[int(up), 2] * right[2, int(up)]
+        if abs(side) < cls.FLAT_FRAME:
+            side = np.linalg.det(left) * np.linalg.det(right)
+        solid[:3, :3] = (left * (sizes[0], sizes[1], np.sign(side) * sizes[1])) @ right
+        return solid
+
+    @classmethod
+    def rigid_frame(cls, frame, up: int = 1) -> np.ndarray:
+        """*frame* (4x4: its axes in the rows, its origin in the last) with
+        the scale taken out. A contact hangs under its target and inherits its
+        scale, while every reader of a horizon map normalizes the contact's
+        axes: a map baked in the scaled frame read heights and distances
+        divided by that scale (measured: a target scaled x2 upward baked a 1 m
+        map of a 2 m cube). A flat one is stood up first (:meth:`_solid`), along
+        the vertical axis *up*."""
+        rigid = np.array(cls._solid(frame, up))
+        for axis in rigid[:3, :3]:
+            length = float(np.linalg.norm(axis))
+            if length > 1e-12:
+                axis /= length
+        return rigid
+
+    @classmethod
+    def frame_inverse(cls, frame, up: int = 1) -> Optional[np.ndarray]:
+        """The inverse of a contact's 4x4 *frame*, its axes in the rows or in
+        the columns, or None while it is scaled to nothing
+        (:attr:`DEGENERATE_FRAME`; a set popping in from scale 0): a host that
+        keeps the zero has no inverse, and one that clamps it has one that
+        holds no shape. A frame flat in one direction is stood up first
+        (:meth:`_solid`), along the vertical axis *up*: the set still casts, and
+        is measured."""
+        frame = cls._solid(frame, up)
+        if abs(np.linalg.det(frame[:3, :3])) < cls.DEGENERATE_FRAME:
+            return None
+        return np.linalg.inv(frame)
+
+    @staticmethod
+    def layout_key(placed: Iterable) -> str:
+        """A digest of where each occluder stands in the contact's frame, to
+        1e-4: what a silhouette and a map were drawn of, for a host to stamp
+        and compare (a rig over several targets is one rigid caster, so one
+        moved on its own changes what it draws while the source's bearing does
+        not move at all). A digest, since the stamp ships with the plane: forty
+        matrices are six kilobytes of floats.
+
+        Parameters:
+            placed: Each target's 4x4 matrix in the contact's frame, in the
+                host's own convention: saved scenes hold the key.
+        """
+        digest = hashlib.md5()
+        for matrix in placed:
+            # + 0.0: a -0.0 that rounds from noise must not read as a move
+            digest.update((np.round(matrix, 4) + 0.0).tobytes())
+        return digest.hexdigest()
+
+    @classmethod
+    def source_bearing(
+        cls, contact, light=None, *, direction=None, frame=None, up: int = 1
+    ) -> Bearing:
+        """Where a source stands from the *contact*, in the contact's own
+        frame: what a silhouette was drawn from, for :meth:`silhouette_stale`.
+        The contact rides under the target, so a target turned or carried
+        under a still source reads as a source moved: the silhouette is one
+        direction's projection of the target, whichever end moved.
+
+        Parameters:
+            contact, light: World points.
+            direction: The way a directional source shines (any length), read
+                instead of *light*.
+            frame: The contact's world matrix, axes in the rows; the world's
+                own when None.
+            up: The vertical axis.
+
+        Returns:
+            ``(bearing, distance)``: the unit direction from the source to the
+            contact -- zeros while *frame* is scaled to nothing, straight down
+            for a source at the contact -- and how far it stands, 0 for a
+            directional one (parallel rays: it means nothing to the shape).
+        """
+        if direction is not None:
+            ray, distance = np.asarray(direction, dtype=float), 0.0
+        else:
+            ray = np.asarray(contact, dtype=float) - np.asarray(light, dtype=float)
+            distance = float(np.linalg.norm(ray))
+        length = float(np.linalg.norm(ray))
+        if frame is not None and cls.frame_inverse(frame, up) is None:
+            ray = np.zeros(3)
+        elif length <= 1e-9:
+            ray = -np.eye(3)[int(up)]
+        else:
+            ray = ray / length
+            if frame is not None:
+                ray = cls.rigid_frame(frame, up)[:3, :3] @ ray
+        return tuple(float(v) + 0.0 for v in ray), distance
+
+    @classmethod
+    def silhouette_stale(
+        cls,
+        drawn: Bearing,
+        now: Bearing,
+        *,
+        degrees: Optional[float] = None,
+        distance: Optional[float] = None,
+    ) -> bool:
+        """Has a source left the place a silhouette was drawn from?
+
+        Parameters:
+            drawn, now: :meth:`source_bearing` then and now.
+            degrees: How far the bearing may turn; :attr:`STALE_DEG` when None.
+            distance: How far a positional source may move in or out, as a
+                fraction of the distance it was drawn at (the perspective
+                growth of the shape); not asked when None.
+
+        Returns:
+            True for a silhouette never drawn from a source (a bearing of
+            zeros), False where the bearing now is unknowable.
+        """
+        from pythontk.math_utils._math_utils import MathUtils
+
+        (was, far), (bearing, reach) = drawn, now
+        if float(np.linalg.norm(was)) < 1e-6:
+            return True
+        if float(np.linalg.norm(bearing)) < 1e-6:
+            return False
+        turned = math.degrees(MathUtils.get_angle_from_two_vectors(bearing, was))
+        if turned > (cls.STALE_DEG if degrees is None else float(degrees)):
+            return True
+        if distance is None or far <= 1e-9:  # a directional source has none
+            return False
+        return abs(reach - far) / far > float(distance)
 
     # ---------------------------------------------------------------- model
     @classmethod

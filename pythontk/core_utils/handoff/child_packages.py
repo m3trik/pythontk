@@ -58,7 +58,7 @@ class ChildPackages:
         return bool(folder) and bool(glob.glob(os.path.join(glob.escape(folder), package, "__init__.*")))
 
     def _installed(self) -> Dict[str, str]:
-        """The pair from this session: *at* where given, else what it can import or
+        """A hook. The pair from this session: *at* where given, else what it can import or
         the checkout beside pythontk's own. The toolkit is absent where none holds it."""
         roots = ptk.HandoffBridge.package_roots("pythontk", self.package)
         beside = os.path.join(os.path.dirname(roots.get("pythontk", "")), self.package)
@@ -72,22 +72,22 @@ class ChildPackages:
     # What a copy holds, and what it is a copy for: the parts a subclass states.
     @property
     def _release(self) -> str:
-        """The name of the copy that serves this session."""
+        """A hook. The name of the copy that serves this session."""
         return ptk.__version__
 
     def _specs(self) -> List[str]:
-        """What pip is asked for."""
+        """A hook. What pip is asked for."""
         return [self.package, f"pythontk=={ptk.__version__}"]
 
     def _pair(self) -> Tuple[str, ...]:
-        """The packages a whole copy holds."""
+        """A hook. The packages a whole copy holds."""
         return ("pythontk", self.package)
 
     def _whole(self, folder: str) -> bool:
         return all(self._holds(folder, name) for name in self._pair())
 
     def _outdated(self, name: str) -> bool:
-        """Whether a fetch takes the place of the copy *name*: one for an earlier release. A
+        """A hook. Whether a fetch takes the place of the copy *name*: one for an earlier release. A
         later one is another session's."""
         return ptk.PackageRequirement.release(name) < ptk.PackageRequirement.release(self._release)
 

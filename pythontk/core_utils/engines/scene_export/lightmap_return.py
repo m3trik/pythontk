@@ -1,21 +1,25 @@
 # !/usr/bin/python
 # coding=utf-8
-"""What a lightmap bake run in another app sends home: its return, declared.
+"""What a lightmap bake run in another app is asked, and sends home: its one document.
 
-A bake a bridge hands to another app comes home as one document
-(:class:`LightmapReturn`): each object's map and where in it the object lies,
-the UV layout each mesh was baked through, what lit the bake and the room's
-reflection probe. The script that bakes writes it and the app that asked reads
-it, both by one template (:attr:`LightmapReturn.SPEC`), so the file's name, its
-version and its sections are said once::
+A bake a bridge hands to another app goes out and comes home as one document
+(:class:`LightmapReturn`). Out, the app that asks puts its ``request`` on the
+scene it sends: the meshes that get no map, and the maps other objects already
+read. Home, the script that bakes writes the rest: each object's map and where
+in it the object lies, the UV layout each mesh was baked through, what lit the
+bake and the room's reflection probe. Both go by one template
+(:attr:`LightmapReturn.SPEC`), so the file's name, its version and its sections
+are said once::
 
-    ptk.Sidecar.build(ptk.LightmapReturn.SPEC, objects=..., meshes=...).write(path)
+    ptk.Sidecar.build(ptk.LightmapReturn.SPEC, request=...).write(scene)  # out
+    ptk.Sidecar.read(scene, ptk.LightmapReturn.SPEC)["request"]
+    ptk.Sidecar.build(ptk.LightmapReturn.SPEC, objects=..., meshes=...).write(path)  # home
     ptk.Sidecar.read(path, ptk.LightmapReturn.SPEC)["objects"]
 
-It is the bake's own document, in a file of its own: it rides no payload, is
-read once on the way home, and no delivery carries it. A reader goes by its
-version (:attr:`~pythontk.Sidecar.refused`); :meth:`LightmapReturn.problems` is
-a writer's check, for its tests.
+It is the bake's own document: the scene it is sent with is read as every scene
+is, and carries nothing of the bake in the transfer's document; no delivery
+carries it. A reader goes by its version (:attr:`~pythontk.Sidecar.refused`);
+:meth:`LightmapReturn.problems` is a writer's check, for its tests.
 """
 
 from dataclasses import dataclass
@@ -30,6 +34,17 @@ __all__ = ["LightmapReturn"]
 _field = SchemaSpec.spec_field
 _Rect = Tuple[float, float, float, float]
 _Vec3 = Tuple[float, float, float]
+
+
+@dataclass
+class LightmapRequest(SchemaSpec):
+    """What the asking scene tells the bake beside the scene it sends, each object
+    by its path in the scene sent."""
+
+    TYPED = True
+
+    exclude: List[str] = _field(help="The meshes the scene's Exclude set holds: rendered, given no map.")
+    claims: Dict[str, List[str]] = _field(help="The objects that read each map the scene has, by the map's name.")
 
 
 @dataclass
@@ -92,7 +107,8 @@ class LightmapProbeReturn(SchemaSpec):
 
 @dataclass
 class LightmapReturn(SchemaSpec):
-    """The sections of a bake's return, each under its name."""
+    """The sections of a bake's document, each under its name: the request out,
+    the rest home."""
 
     TYPED = True
 
@@ -100,11 +116,13 @@ class LightmapReturn(SchemaSpec):
     KEY: ClassVar[str] = "lightmaps"
     SUFFIX: ClassVar[str] = ".lightmaps.json"
     #: One version names one shape. 4: read and written by this template, and
-    #: without the ``mode`` no reader read.
-    VERSION: ClassVar[int] = 4
+    #: without the ``mode`` no reader read. 5: the asking app's ``request``, which
+    #: rode the transfer's document.
+    VERSION: ClassVar[int] = 5
     #: The template the document is read and written by: a section a field.
     SPEC: ClassVar[SidecarSpec]
 
+    request: LightmapRequest = _field(help="What the asking scene tells the bake beside the scene it sends.")
     lighting: LightmapLighting = _field(help="What lit the bake.")
     meshes: Dict[str, LightmapLayout] = _field(help="Each unique mesh's lightmap UVs, by the mesh's name.")
     objects: Dict[str, LightmapPlacement] = _field(help="Each baked object, by its name in the baking scene.")
@@ -125,6 +143,6 @@ LightmapReturn.SPEC = SidecarSpec(
     sections=tuple(SidecarSection(name, "lightmap bake") for name in LightmapReturn._specs()),
     version=LightmapReturn.VERSION,
     suffix=LightmapReturn.SUFFIX,
-    title="The lightmap bake's return",
+    title="The lightmap bake's document",
     resend="bake again",
 )

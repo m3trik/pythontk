@@ -840,6 +840,94 @@ class TestNonSquareSources(unittest.TestCase):
         self.assertTrue((half[:, :6] == 255).all() and not half[:, 6:].any())
 
 
+class TestSourceWraps(unittest.TestCase):
+    """An island laid past 0-1 reads what its source shows there: the picture again where it
+    repeats. Held at the picture's edge, it was painted with the border row."""
+
+    TILES = ((1.0, 0.0), (-0.375, 0.25), (2.625, -3.5))
+
+    def _shown(self, img, uv, wrap, size=32):
+        """What a face laid at *uv* shows of *img*, by the renderers' own rule."""
+        at = (np.arange(size) + 0.5) / size
+        spot = np.stack(np.meshgrid(at, 1.0 - at), axis=-1) + uv
+        if wrap == "clamp":
+            spot = np.clip(spot, 0.0, 1.0)
+        rows, cols = img.shape[:2]
+        x, y = spot[..., 0] * cols - 0.5, (1.0 - spot[..., 1]) * rows - 0.5
+        x0, y0 = np.floor(x).astype(int), np.floor(y).astype(int)
+        fx, fy = (x - x0)[..., None], (y - y0)[..., None]
+        turn = {
+            "repeat": lambda i, n: i % n,
+            "mirror": lambda i, n: np.where(i % (2 * n) < n, i % (2 * n), 2 * n - 1 - i % (2 * n)),
+            "clamp": lambda i, n: np.clip(i, 0, n - 1),
+        }[wrap]
+
+        def read(row, col):
+            return img[turn(row, rows), turn(col, cols)]
+
+        top = read(y0, x0) * (1 - fx) + read(y0, x0 + 1) * fx
+        return top * (1 - fy) + (read(y0 + 1, x0) * (1 - fx) + read(y0 + 1, x0 + 1) * fx) * fy
+
+    def test_past_the_picture_a_face_reads_what_its_source_shows_there(self):
+        img = ptk.ImgUtils.gaussian_blur(_noise(16), 1.0)
+        for wrap in ptk.UvTransfer.WRAPS:
+            for tile in self.TILES:
+                with self.subTest(wrap=wrap, tile=tile):
+                    table = ptk.UvTransfer.build(
+                        QUAD + tile, QUAD, 32, supersample=1, wraps={0: (wrap, wrap)}
+                    )
+                    self.assertEqual(table.overlaps, 0)
+                    out, _ = ptk.UvTransfer.transfer(table, img)
+                    self.assertLess(np.abs(out - self._shown(img, tile, wrap)).max(), 0.5)
+
+    def test_each_axis_and_each_source_has_its_own(self):
+        img = _gradient(32)
+        table = ptk.UvTransfer.build(
+            QUAD + (0.5, 0.5), QUAD, 32, supersample=1, source_ids=[0, 1],
+            wraps={0: ("repeat", "clamp")},
+        )
+        out, _ = ptk.UvTransfer.transfer(table, {0: img, 1: img})
+        corner = np.abs(out[-2, -2] - self._shown(img, (0.5, 0.5), "repeat")[-2, -2])
+        self.assertLess(corner.max(), 0.5)  # below the picture's top edge: across it alone
+        self.assertGreater(out[8, -1, 1], 250.0)  # held at the top row
+        self.assertGreater(out[0, 0, 1], 250.0)  # the other source, held at both: no wrap was given
+        self.assertAlmostEqual(out[0, 0, 0], out[-1, 0, 0], delta=130.0)
+
+    def test_a_materials_map_repeats_unless_it_says_otherwise(self):
+        """Every host's own default: a combine painted a tiled wall with streaks."""
+        with ptk.TempArtifacts.scoped("uv_transfer_wraps") as artifacts:
+            tmp = artifacts.dir_path()
+            img = np.rint(ptk.ImgUtils.gaussian_blur(_noise(32), 1.0))
+            path = ptk.UvTransfer.save_map(os.path.join(tmp, "wall_BaseColor.png"), img)
+            for given, wrap in (({}, "repeat"), ({"wrap": ("clamp", "clamp")}, "clamp")):
+                for tile in ((0.0, 0.0), *self.TILES):
+                    with self.subTest(wrap=wrap, tile=tile):
+                        source = {"maps": {"baseColor": path}, "constants": {}, **given}
+                        job = {"src": QUAD + tile, "dst": QUAD, "ids": [0, 0], "sources": [source]}
+                        out = ptk.UvTransfer.transfer_materials(
+                            {"m": job}, output_dir=tmp, size=32, supersample=1, padding=0
+                        )
+                        got = ptk.UvTransfer.load_map(out["m"]["baseColor"])[0][..., :3]
+                        self.assertLess(np.abs(got - self._shown(img, tile, wrap)).max(), 1.5)
+
+    def test_an_island_across_the_border_keeps_both_sides_of_it(self):
+        """What no island of a source covers is filled from what one does before it is read:
+        the part past the border covered nothing, and was filled with its neighbor's."""
+        with ptk.TempArtifacts.scoped("uv_transfer_wraps") as artifacts:
+            tmp = artifacts.dir_path()
+            img = np.zeros((32, 32, 3), np.float32)
+            img[:, :8], img[:, 24:] = (250.0, 0.0, 0.0), (0.0, 250.0, 0.0)
+            path = ptk.UvTransfer.save_map(os.path.join(tmp, "wall_BaseColor.png"), img)
+            src = QUAD * (0.375, 0.5) + (0.8125, 0.25)  # u from .8125 to 1.1875
+            job = {"src": src, "dst": QUAD, "ids": [0, 0], "sources": [{"maps": {"baseColor": path}}]}
+            out = ptk.UvTransfer.transfer_materials(
+                {"m": job}, output_dir=tmp, size=24, supersample=1, padding=0
+            )
+            got = ptk.UvTransfer.load_map(out["m"]["baseColor"])[0]
+            self.assertTrue(np.allclose(got[:, 1:10], (0.0, 250.0, 0.0), atol=2.0))
+            self.assertTrue(np.allclose(got[:, 14:23], (250.0, 0.0, 0.0), atol=2.0))
+
+
 class TestTransferMaterialsOutputs(unittest.TestCase):
     """Where ``transfer_materials`` writes: never over a file it is told to
     avoid, nor over another output of the same run."""
@@ -863,9 +951,8 @@ class TestTransferMaterialsOutputs(unittest.TestCase):
         }
 
     def _transfer(self, jobs, **kwargs):
-        return ptk.UvTransfer.transfer_materials(
-            jobs, output_dir=self.out_dir, size=16, supersample=1, padding=0, **kwargs
-        )
+        options = {"size": 16, "supersample": 1, "padding": 0, **kwargs}
+        return ptk.UvTransfer.transfer_materials(jobs, output_dir=self.out_dir, **options)
 
     @staticmethod
     def _same(a, b):
@@ -927,6 +1014,28 @@ class TestTransferMaterialsOutputs(unittest.TestCase):
             self.assertEqual((a.format, b.format), ("PNG", "JPEG"))
             # The mirrored source.
             self.assertTrue(np.array_equal(np.asarray(a), _noise(16)[:, ::-1]))
+
+    def test_a_picture_painted_over_shows_through_where_a_source_is_gone(self):
+        """And past the padding, where no triangle lies: exactly as it was, at any size."""
+        from PIL import Image
+
+        src, gone = self._source(self.tmp), os.path.join(self.tmp, "gone.png")
+        base = os.path.join(self.tmp, "base.png")
+        Image.fromarray(_noise(64).astype(np.uint8)).save(base)
+        low, high = ([[(0, v), (0.4, v), (0, v + 0.4)]] for v in (0.0, 0.5))
+        job = {
+            "src": np.array(low + high, dtype=float),
+            "dst": np.array(low + high, dtype=float),
+            "ids": [0, 1],
+            "sources": [self._job(src)["sources"][0], {"maps": {"baseColor": gone}}],
+        }
+        out = self._transfer({"m": {**job, "base": {"baseColor": base}}}, size=64, padding=2)
+        now, was = (np.asarray(Image.open(p).convert("RGB")) for p in (out["m"]["baseColor"], base))
+        np.testing.assert_array_equal(now[:36], was[:36])  # the one gone, V up
+        np.testing.assert_array_equal(now[:, 32:], was[:, 32:])  # nothing lies there
+        self.assertFalse(np.array_equal(now[50:60, 2:6], was[50:60, 2:6]))
+        out = self._transfer({"m": {**job, "base": {"baseColor": base}}}, size=32, padding=2)
+        self.assertEqual(Image.open(out["m"]["baseColor"]).size, (32, 32))
 
     def test_a_named_file_is_never_another_outputs_fresh_name(self):
         """One output rewrites ``out/held_BaseColor.png`` in place; another,
@@ -1120,34 +1229,6 @@ class TestInvalidSourceNormals(unittest.TestCase):
         self.assertNotIn("no tangent-space normal", said)
 
 
-class TestLayoutOverlaps(unittest.TestCase):
-    """Whether a lightmap layout can be baked: two surface points on one texel."""
-
-    #: A unit quad in the XZ plane, two triangles, positions matching ``QUAD``.
-    PTS = np.array(
-        [[[0, 0, 0], [1, 0, 0], [1, 0, 1]], [[0, 0, 0], [1, 0, 1], [0, 0, 1]]],
-        dtype=float,
-    )
-
-    def test_a_clean_layout_has_no_overlap_on_its_shared_edges(self):
-        overlaps, covered = ptk.UvTransfer.layout_overlaps(QUAD * 0.5, self.PTS)
-        self.assertEqual(overlaps, 0)
-        self.assertGreater(covered, 0)
-
-    def test_two_islands_stacked_on_one_texel_overlap(self):
-        """A second quad elsewhere in space, laid on the same UVs (a stacked or
-        mirrored island -- fine for a texture, unbakeable for a lightmap)."""
-        uv = np.concatenate([QUAD * 0.5, QUAD * 0.5])
-        pts = np.concatenate([self.PTS, self.PTS + [0, 2, 0]])
-        overlaps, covered = ptk.UvTransfer.layout_overlaps(uv, pts)
-        self.assertGreater(overlaps, covered // 2)
-
-    def test_the_same_islands_side_by_side_do_not(self):
-        uv = np.concatenate([QUAD * 0.5, QUAD * 0.5 + [0.5, 0]])
-        pts = np.concatenate([self.PTS, self.PTS + [0, 2, 0]])
-        self.assertEqual(ptk.UvTransfer.layout_overlaps(uv, pts)[0], 0)
-
-
 class TestOutputLabels(unittest.TestCase):
     """A named re-run reads its own result back as a label; the name must not stack."""
 
@@ -1200,6 +1281,77 @@ class TestOutputLabels(unittest.TestCase):
     def test_no_name_leaves_every_label_alone(self):
         out = ptk.UvTransfer.output_labels(["x_MAT", "y"], "", suffix="_MAT")
         self.assertEqual(out, {"x_MAT": "x_MAT", "y": "y"})
+
+
+class TestOutputNames(unittest.TestCase):
+    """An output's name is its maps' stem and its material's core, decided before
+    anything is written: a name held outside the run is named beside."""
+
+    JOBS = {"wood": {}, "steel": {}}
+
+    def _names(self, jobs=None, stem="", held=None, sources=(), **opts):
+        said, held = [], held or {}
+        names, replaced = ptk.UvTransfer.output_names(
+            self.JOBS if jobs is None else jobs,
+            stem,
+            output_dir="out",
+            sources=sources,
+            holders=lambda name, material: held.get(material, []),
+            warn=said.append,
+            **opts,
+        )
+        return names, replaced, said
+
+    def test_one_layout_takes_the_name_and_several_add_their_own(self):
+        self.assertEqual(self._names({"wood": {}}, "kit")[0], {"wood": "kit"})
+        self.assertEqual(self._names(stem="kit")[0], {"wood": "kit_wood", "steel": "kit_steel"})
+        self.assertEqual(self._names()[0], {"wood": "wood", "steel": "steel"})
+
+    def test_a_re_run_is_named_by_what_it_was_derived_from(self):
+        jobs = {"MAT_wood_TRANSFER": {}}
+        names = self._names(jobs, prefix="MAT_", suffix="_TRANSFER")[0]
+        self.assertEqual(names, {"MAT_wood_TRANSFER": "wood"})
+        self.assertEqual(self._names({"_TRANSFER": {}}, suffix="_TRANSFER")[0], {"_TRANSFER": "_TRANSFER"})
+
+    def test_a_result_of_its_own_is_replaced_and_any_other_named_beside(self):
+        held = {"wood_X": [("wood_X", True)], "steel_X": [("steel_X", True), ("mine", False)]}
+        names, replaced, said = self._names(held=held, suffix="_X")
+        self.assertEqual(names, {"wood": "wood", "steel": "steel_1"})
+        self.assertEqual(replaced, {"wood_X"})
+        self.assertEqual(len(said), 1)
+        self.assertIn("steel is held outside this run", said[0])
+
+    def test_two_outputs_never_share_a_name(self):
+        spell = str.lower
+        names = self._names({"Wood": {}, "wood": {}}, spell=spell)[0]
+        self.assertEqual(names, {"Wood": "wood", "wood": "wood_1"})
+
+    def test_a_map_the_run_keeps_is_never_a_name_s_file(self):
+        sources = [{"name": "src", "maps": {"baseColor": os.path.join("out", "wood_BaseColor.png")}}]
+        jobs = {"wood": {}}
+        self.assertEqual(self._names(jobs, sources=sources)[0], {"wood": "wood_1"})
+        # Its reader is replaced with it: rewritten in place.
+        held = {"wood": [("src", True)]}
+        self.assertEqual(self._names(jobs, sources=sources, held=held)[0], {"wood": "wood"})
+        # A format that never names the material writes the same files under any name.
+        self.assertEqual(
+            self._names(jobs, sources=sources, name_format="fixed_{channel}")[0], {"wood": "wood"}
+        )
+
+    def test_a_file_that_may_not_be_written_over_is_named_beside(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = os.path.join(folder, "wood_BaseColor.png")
+            open(path, "w").close()
+            asked = []
+            names, _replaced = ptk.UvTransfer.output_names(
+                {"wood": {}}, output_dir=folder, writable=lambda p: asked.append(p)
+            )
+        self.assertEqual(names, {"wood": "wood_1"})
+        self.assertEqual(asked, [os.path.normcase(path)])
+
+    def test_an_output_in_place_names_only_maps(self):
+        held = {"wood": [("wood", False)]}
+        self.assertEqual(self._names({"wood": {"in_place": "wood"}}, held=held)[0], {"wood": "wood"})
 
 
 class TestPad(unittest.TestCase):
@@ -1443,6 +1595,13 @@ class TestRemapLightmap(unittest.TestCase):
         self.assertFalse(ptk.UvTransfer.layouts_match(QUAD, QUAD + 1e-3))
         self.assertFalse(ptk.UvTransfer.layouts_match(QUAD, QUAD[:1]))
         self.assertTrue(ptk.UvTransfer.layouts_match(QUAD[:0], QUAD[:0]))
+
+    def test_a_face_only_one_of_them_maps_makes_two_layouts(self):
+        bare = QUAD.copy()
+        bare[0] = np.nan
+        self.assertFalse(ptk.UvTransfer.layouts_match(bare, QUAD))
+        self.assertFalse(ptk.UvTransfer.layouts_match(QUAD, bare))
+        self.assertTrue(ptk.UvTransfer.layouts_match(bare, bare.copy()))
 
 
 class TestResampleLightmaps(unittest.TestCase):

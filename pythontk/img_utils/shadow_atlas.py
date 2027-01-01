@@ -17,16 +17,122 @@ PIL) composite with it.
 from __future__ import annotations
 
 import math
-from typing import Dict, List, Optional, Sequence, Tuple
+import os
+import re
+from typing import Any, Callable, Dict, List, NamedTuple, Optional, Sequence, Tuple
 
 import numpy as np
 
-from pythontk.img_utils._img_utils import ImgUtils
+from pythontk.file_utils.file_dependencies import FileDependencies
+from pythontk.str_utils._str_utils import StrUtils
 
-__all__ = ["ShadowAtlas"]
+__all__ = ["ShadowAtlas", "ShadowTileKind"]
 
 Rect = Tuple[float, float, float, float]
 PixelRect = Tuple[int, int, int, int]  # (row0, row1, col0, col1), half-open, top-down
+#: A host's read of one stamp of a plane: ``read(name, default)``, the default
+#: where the plane does not carry it.
+StampReader = Callable[..., Any]
+
+
+class ShadowTileKind(NamedTuple):
+    """One kind of image a shadow plane packs, and the stamps the plane
+    carries it under. The names are saved data: a scene holds them, so none is
+    ever renamed."""
+
+    #: What a message calls the image.
+    label: str
+    #: What its own file is named past its rig's base (:meth:`file_name`).
+    suffix: str
+    #: The atlas's file name, where it is free.
+    file: str
+    #: Stamp: the plane's own image, by file name.
+    texture: str
+    #: Stamp: the atlas the plane samples, by file name; empty while unpacked.
+    atlas: str
+    #: Stamps: the tile's published rect (``scaleX, scaleY, offsetX, offsetY``).
+    rect: Tuple[str, str, str, str]
+    #: Stamps: the tile's texels (``row0, row1, col0, col1``), which a redrawn
+    #: image is written back into with no repack.
+    pixels: Tuple[str, str, str, str]
+    #: A reader fetches this image by TEXEL, never filtered, so its rect is
+    #: never inset: the gutter that protects a filtered read's taps would
+    #: shift every address.
+    exact: bool = False
+
+    def file_name(self, base: str) -> str:
+        """The file name of the image of a rig named *base*
+        (``ShadowRecord.rig_base``), what no file name can hold replaced: a
+        ``:`` silently wrote the image into a stream of another file."""
+        name = f"{base}{self.suffix}.png".replace("/", "_").replace("\\", "_")
+        return StrUtils.to_legal_filename(name, "_")
+
+    @property
+    def ends(self) -> Tuple[str, str]:
+        """How the names of its files end, less the extension: a plane's own
+        image, and an atlas. A reader knows a map by it, so it stays last."""
+        return self.suffix, f"_{os.path.splitext(self.file)[0].rpartition('_')[2]}"
+
+    def is_atlas(self, path: Optional[str]) -> bool:
+        """Whether *path* is called as an atlas of this kind is, one that took a
+        number included (:meth:`ShadowAtlas.unnumbered`)."""
+        return ShadowAtlas.unnumbered(path or "").lower() == self.file
+
+    def pack(
+        self, tiles: Dict[str, np.ndarray], gutter: Optional[int] = None
+    ) -> Tuple[np.ndarray, Dict[str, Rect], Dict[str, PixelRect]]:
+        """:meth:`ShadowAtlas.pack` of *tiles* of this kind, in their order;
+        *gutter* (:attr:`ShadowAtlas.GUTTER` when None) counts only where the
+        image is filtered (:attr:`exact`)."""
+        gutter = ShadowAtlas.GUTTER if gutter is None else int(gutter)
+        return ShadowAtlas.pack(
+            tiles, gutter=0 if self.exact else gutter, order=list(tiles)
+        )
+
+    def atlas_of(self, read: StampReader) -> str:
+        """The file name of the atlas the plane *read* reads samples; ``""``
+        while it is not packed."""
+        return str(read(self.atlas, "") or "")
+
+    def rect_of(self, read: StampReader) -> List[float]:
+        """The plane's published rect, the whole image when unstamped."""
+        return [
+            round(float(read(name, default)), 6)
+            for name, default in zip(self.rect, ShadowAtlas.WHOLE)
+        ]
+
+    def pixels_of(self, read: StampReader) -> PixelRect:
+        """The texels the plane's tile was packed into, zeros when unstamped."""
+        return tuple(int(read(name, 0) or 0) for name in self.pixels)
+
+    def atlas_size(self, read: StampReader) -> Tuple[int, int]:
+        """``(width, height)`` of the atlas the plane was packed into, which its
+        rect and its texels state between them, whatever the gutter was."""
+        row0, row1, col0, col1 = self.pixels_of(read)
+        scale_x, scale_y, offset_x, offset_y = self.rect_of(read)
+        width = (col1 + col0) / (scale_x + 2 * offset_x)
+        height = (row1 + row0) / (2 - scale_y - 2 * offset_y)
+        return round(width), round(height)
+
+    def size_of(self, read: StampReader) -> Optional[int]:
+        """The width in texels a packed plane's image has to keep, since it is
+        written back into its rect with no repack; None while unpacked."""
+        _row0, _row1, col0, col1 = self.pixels_of(read)
+        return (col1 - col0) or None if self.atlas_of(read) else None
+
+    def packed(self, texture: str, atlas: str, rect: Rect, pixels: PixelRect) -> Dict[str, Any]:
+        """The stamps of a plane whose image *texture* sits in *atlas* (paths
+        or file names) at *rect* / *pixels* (:meth:`pack`), by name."""
+        return {
+            self.texture: FileDependencies.file_name(texture),
+            self.atlas: FileDependencies.file_name(atlas),
+            **{name: float(value) for name, value in zip(self.rect, rect)},
+            **{name: int(value) for name, value in zip(self.pixels, pixels)},
+        }
+
+    def cleared(self) -> Dict[str, Any]:
+        """The stamps of a plane taken out of the atlas: its own image, whole."""
+        return {self.atlas: "", **dict(zip(self.rect, ShadowAtlas.WHOLE))}
 
 
 class ShadowAtlas:
@@ -34,6 +140,74 @@ class ShadowAtlas:
 
     #: Texels of gutter inset on every side of a published rect.
     GUTTER = 2
+    #: The rect of a tile that is its whole image.
+    WHOLE: Rect = (1.0, 1.0, 0.0, 0.0)
+    #: What a plane packs, by the rig type that draws it
+    #: (``ShadowRecord.RIG_TYPES``): its silhouette, and its horizon map.
+    KINDS: Dict[str, ShadowTileKind] = {
+        "projected": ShadowTileKind(
+            label="silhouette",
+            suffix="_shadow",
+            file="shadow_atlas_projected.png",
+            texture="silhouetteTexture",
+            atlas="atlasTexture",
+            rect=("atlasScaleX", "atlasScaleY", "atlasOffsetX", "atlasOffsetY"),
+            pixels=("atlasRow0", "atlasRow1", "atlasCol0", "atlasCol1"),
+        ),
+        "horizon": ShadowTileKind(
+            label="horizon map",
+            suffix="_horizon",
+            file="shadow_atlas_horizon.png",
+            texture="horizonTexture",
+            atlas="horizonAtlas",
+            rect=("horizonScaleX", "horizonScaleY", "horizonOffsetX", "horizonOffsetY"),
+            pixels=("horizonRow0", "horizonRow1", "horizonCol0", "horizonCol1"),
+            exact=True,
+        ),
+    }
+
+    @classmethod
+    def _parts(cls, path: str) -> List[str]:
+        """The file name of *path* as ``[stem, number, end, number behind it,
+        extension]``, each ``""`` where it has none."""
+        ends = "|".join(dict.fromkeys(end for tile in cls.KINDS.values() for end in tile.ends))
+        spelled = rf"(.*?)(_\d+)?(?:({ends})(_\d+)?)?(\.\w+)?"
+        found = re.fullmatch(spelled, FileDependencies.file_name(path), re.IGNORECASE | re.DOTALL)
+        return [part or "" for part in found.groups()]
+
+    @classmethod
+    def end_of(cls, path: str) -> str:
+        """The end the file name of *path* tells its kind by
+        (:attr:`ShadowTileKind.ends`), ``""`` for one that has none: a number the
+        name takes goes before it."""
+        _stem, _number, end, behind, _extension = cls._parts(path)
+        return "" if behind else end
+
+    @classmethod
+    def unnumbered(cls, path: str) -> str:
+        """The file name of *path* less the ``_<k>`` it took
+        (``FileDependencies.free_path``): before its end, or behind it, where
+        released versions put one."""
+        stem, number, end, behind, extension = cls._parts(path)
+        return "".join((stem, number if behind else "", end, extension))
+
+    @classmethod
+    def stamp_of(cls, path: str) -> str:
+        """The stamp a plane names the image called as *path* is by: of an atlas
+        (:attr:`ShadowTileKind.atlas`) or of an image of its own
+        (:attr:`ShadowTileKind.texture`); ``""`` where the name tells neither."""
+        for tile in cls.KINDS.values():
+            if tile.is_atlas(path):
+                return tile.atlas
+            if cls.end_of(path).lower() == tile.suffix:
+                return tile.texture
+        return ""
+
+    @classmethod
+    def sampled(cls, read: StampReader) -> Dict[str, str]:
+        """``{kind: atlas file name}`` of the atlases a plane samples now."""
+        names = {kind: tile.atlas_of(read) for kind, tile in cls.KINDS.items()}
+        return {kind: name for kind, name in names.items() if name}
 
     @staticmethod
     def grid(count: int, cell: Sequence[int]) -> Tuple[int, int, Tuple[int, int]]:
@@ -90,6 +264,8 @@ class ShadowAtlas:
             published (inset) ``scaleOffset`` per name, and each tile's
             placement rect for :meth:`write_tile`.
         """
+        from pythontk.img_utils._img_utils import ImgUtils
+
         if not tiles:
             raise ValueError("ShadowAtlas.pack: no tiles.")
         names = list(order) if order is not None else sorted(tiles)
@@ -100,7 +276,7 @@ class ShadowAtlas:
                 max(a.shape[0] for a in arrays.values()),
             )
         cols, rows, size = cls.grid(len(names), cell)
-        atlas = np.zeros((size[1], size[0], 4), dtype=np.uint8)
+        atlas = cls.blank(size)
         rects: Dict[str, Rect] = {}
         pixel_rects: Dict[str, PixelRect] = {}
         for i, name in enumerate(names):
@@ -124,6 +300,11 @@ class ShadowAtlas:
                 [cls.uv_rect(prect, size)], size, gutter
             )[0]
         return atlas, rects, pixel_rects
+
+    @staticmethod
+    def blank(size: Sequence[int]) -> np.ndarray:
+        """An empty atlas of *size* (``(width, height)``)."""
+        return np.zeros((int(size[1]), int(size[0]), 4), dtype=np.uint8)
 
     @staticmethod
     def write_tile(atlas: np.ndarray, pixel_rect: PixelRect, tile: np.ndarray) -> None:
@@ -183,3 +364,14 @@ class ShadowAtlas:
         offset``."""
         sx, sy, ox, oy = rect
         return [(ox, oy), (ox + sx, oy), (ox + sx, oy + sy), (ox, oy + sy)]
+
+    @staticmethod
+    def remap_uv(uv: Sequence[float], old: Rect, new: Rect) -> Tuple[float, float]:
+        """A corner *uv* of a plane whose unit UVs were remapped into *old*,
+        remapped into *new* instead (:meth:`uv_corners`): moved between two
+        atlases, or back to its own whole image, with no drift, since a corner
+        is snapped to the unit square on the way."""
+        unit = (
+            round((float(uv[i]) - old[2 + i]) / old[i]) if old[i] else 0 for i in range(2)
+        )
+        return tuple(float(new[2 + i] + u * new[i]) for i, u in enumerate(unit))

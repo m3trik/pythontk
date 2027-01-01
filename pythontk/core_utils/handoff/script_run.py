@@ -7,8 +7,9 @@ a script and launches a *detached* app). Here the caller needs the result: write
 script, run the app attached via :meth:`pythontk.AppLauncher.run`, and judge success
 by the **artifact** — the exit code is advisory only, because DCC standalone
 interpreters (mayapy et al.) are known to crash in teardown *after* the real work
-succeeded. Qt-free and DCC-free; the app-specific knowledge (which exe, which
-template) stays with the caller.
+succeeded. Where the script edits the very file it was given, that file having changed
+is the evidence, and the exit code counts too. Qt-free and DCC-free; the app-specific
+knowledge (which exe, which template) stays with the caller.
 """
 
 from __future__ import annotations
@@ -20,10 +21,16 @@ import re
 import subprocess
 import time
 from dataclasses import dataclass
-from typing import Callable, Iterator, List, Optional, Sequence, Tuple
+from pathlib import Path
+from typing import TYPE_CHECKING, Callable, Iterator, List, Mapping, Optional, Sequence, Tuple, Union
 
 from pythontk.core_utils.app_launcher import AppLauncher
-from pythontk.core_utils.cancel_scope import OperationCancelled
+from pythontk.core_utils.cancel_scope import CancelScope, OperationCancelled
+from pythontk.core_utils.handoff.remote_app import RemoteApp
+from pythontk.core_utils.logging_mixin.logger_ext import LoggerExt
+
+if TYPE_CHECKING:
+    from pythontk.core_utils.handoff.app_handoff import AppSpec
 
 logger = logging.getLogger(__name__)
 
@@ -54,6 +61,44 @@ class _ScriptRunnerInternal(object):
                 os.remove(path)
             except OSError:
                 pass
+
+    @staticmethod
+    def _output(proc: "subprocess.CompletedProcess[str]") -> str:
+        """What the child said on its two streams, neither starting on the other's last
+        line: the output is read a line at a time."""
+        return "\n".join(filter(None, (proc.stdout, proc.stderr)))
+
+    @staticmethod
+    def _stamp(path: str) -> Optional[Tuple[float, int]]:
+        """What a save moves of *path*: when it was written, and its size; ``None``
+        where there is no such file."""
+        try:
+            stat = os.stat(path)
+        except OSError:
+            return None
+        return stat.st_mtime, stat.st_size
+
+    @staticmethod
+    def _launch(app_exe, script_path: str, args: Sequence[str], artifact: str, **options) -> "subprocess.CompletedProcess[str]":
+        """The app run on its *args* to its end: here, or where *app_exe* says it is
+        (:class:`~pythontk.RemoteApp`)."""
+        if isinstance(app_exe, RemoteApp):
+            theirs = {key: options[key] for key in ("timeout", "env", "on_output") if key in options}
+            return app_exe.run_script(script_path, args, artifact=artifact, **theirs)
+        return AppLauncher.run(app_exe, args=args, **options)
+
+    @staticmethod
+    def _failed(
+        message: str, script_path: str, output: str = "", returncode: Optional[int] = None
+    ) -> RuntimeError:
+        """The error of a run that failed: *message*, for the log, and what a caller
+        reads of it (``summary`` is one line, for a person)."""
+        error = RuntimeError(message)
+        error.script_path = script_path
+        error.output = output
+        error.returncode = returncode
+        error.summary = ScriptRunner.failure_summary(output)
+        return error
 
 
 class ScriptRunner(_ScriptRunnerInternal):
@@ -155,7 +200,7 @@ class ScriptRunner(_ScriptRunnerInternal):
 
     @staticmethod
     def run_script_to_artifact(
-        app_exe: str,
+        app_exe: Union[str, RemoteApp],
         script_text: str,
         *,
         artifact: str,
@@ -170,7 +215,10 @@ class ScriptRunner(_ScriptRunnerInternal):
         """Run *script_text* in *app_exe*, wait, and return the verified *artifact*.
 
         Parameters:
-            app_exe: Executable to run (name or path; resolved by ``AppLauncher``).
+            app_exe: Executable to run (name or path; resolved by ``AppLauncher``), or an
+                application on another machine (:class:`~pythontk.RemoteApp`), which says
+                what of this one the script reads: it runs there, and what it made comes
+                home before the artifact is judged.
             script_text: The (already rendered) script body to execute.
             artifact: Path the script is expected to produce. A stale one is cleared
                 first, and success is "exists, non-empty" -- so a script writes it
@@ -234,15 +282,19 @@ class ScriptRunner(_ScriptRunnerInternal):
             fh.write(script_text)
 
         shim_args, env = AppLauncher.python_args_via_env([script_path], env)
+        if isinstance(app_exe, RemoteApp):  # its path there is no user's %TEMP%: an interpreter is handed it as it is
+            shim_args = [script_path]
         args = list(launch_args(script_path)) if launch_args else shim_args
         start = time.time()
         # hide_window: the child's output is captured — a console window (which
         # Windows would otherwise pop for a console-subsystem exe like mayapy when
         # the parent is a GUI app) serves nothing.
         try:
-            proc = AppLauncher.run(
+            proc = _ScriptRunnerInternal._launch(
                 app_exe,
-                args=args,
+                script_path,
+                args,
+                artifact,
                 cwd=cwd,
                 timeout=timeout,
                 env=env,
@@ -260,23 +312,19 @@ class ScriptRunner(_ScriptRunnerInternal):
             _ScriptRunnerInternal._clear(artifact, part)
             raise
         duration = time.time() - start
-        output = (proc.stdout or "") + (proc.stderr or "")
+        output = _ScriptRunnerInternal._output(proc)
 
         if not (os.path.isfile(artifact) and os.path.getsize(artifact) > 0):
             _ScriptRunnerInternal._clear(part)  # what a death mid-write left
-            error = RuntimeError(
+            # The script is kept: scoped cleanup is skipped on failure.
+            raise _ScriptRunnerInternal._failed(
                 f"{os.path.basename(str(app_exe))} did not produce the expected "
                 f"artifact {artifact} (exit code {proc.returncode}, {duration:.1f}s). "
-                f"Script kept at {script_path}. Output tail:\n{_ScriptRunnerInternal._tail(output)}"
+                f"Script kept at {script_path}. Output tail:\n{_ScriptRunnerInternal._tail(output)}",
+                script_path,
+                output,
+                proc.returncode,
             )
-            error.script_path = (
-                script_path  # kept — scoped cleanup is skipped on failure
-            )
-            error.output = output
-            error.returncode = proc.returncode
-            # One line for a person; the message above is for the log.
-            error.summary = ScriptRunner.failure_summary(output)
-            raise error
 
         if proc.returncode != 0:
             logger.warning(
@@ -292,14 +340,138 @@ class ScriptRunner(_ScriptRunnerInternal):
             script_path=script_path,
         )
 
+    @staticmethod
+    def run_script_in_place(
+        app_exe: Optional[str],
+        script_path: str,
+        *,
+        target: str,
+        app: "AppSpec",
+        launch_args: Callable[[str], Sequence[str]],
+        timeout: Optional[float] = 600,
+        hidden: bool = False,
+        show_with: str = "",
+        known: Optional[Mapping[Optional[int], str]] = None,
+        log: logging.Logger = logger,
+    ) -> ScriptRunResult:
+        """Run a script that edits *target* where it stands, wait, and verify that it did.
+
+        For an app that opens the file it is handed, edits it and saves over it. The file
+        stands before the run, so its being there says nothing: it must have changed (an
+        app that ends well short of its save would hand the caller back its own export),
+        and the exit code must be 0 (a save cut short has changed it too). *target* and
+        the script are the caller's: neither is cleared, before or after.
+
+        Parameters:
+            app_exe: Executable to run; ``None`` (not found) is refused in the words of *app*.
+            script_path: The script on disk, compared after the run with what it held
+                before: an app may read its script again while it runs, and another run
+                writing the same file is then why it never saved.
+            target: The file the script edits.
+            app: The app, by its name and its not-found message.
+            launch_args: Maps the script's path to the app's argv. The path is spelled for an
+                app that reads its command line in the ANSI code page
+                (:meth:`pythontk.AppLauncher.ansi_safe_path`).
+            timeout: Max seconds before the app is killed. ``None`` = no limit.
+            hidden: Run an app that has no headless mode where no one sees it
+                (:meth:`pythontk.AppLauncher.run`), an active
+                :class:`pythontk.CancelScope` ending it.
+            show_with: How a person shows the window, said when a hidden run times out: a
+                dialog it opened waited unseen.
+            known: What is known of how a run of this app ends badly, by exit code: said
+                with a failure of that code. ``0`` is a run that left *target* as it was,
+                ``None`` one that timed out.
+            log: Where the run is said, and at debug level its script and output.
+
+        Returns:
+            ScriptRunResult: *target* is its ``artifact``.
+
+        Raises:
+            RuntimeError: The app is missing, timed out, exited with a code, or left
+                *target* as it was. From a run that started, it carries ``script_path``,
+                ``output``, ``returncode`` (``None``: timed out) and ``summary``, as
+                :meth:`run_script_to_artifact`'s does; with no error line in the output, the
+                summary is the message's first line.
+            pythontk.OperationCancelled: The ambient scope was canceled; said, and passed on.
+        """
+        if not app_exe:
+            raise RuntimeError(app.not_found_message)
+        internal, known = _ScriptRunnerInternal, known or {}
+        script_path, target = os.path.normpath(script_path), os.path.normpath(target)
+        script = Path(script_path).read_text(encoding="utf-8")
+        before = internal._stamp(target)
+        if before is None:
+            log.warning(f"{target} does not exist before {app.name} runs.")
+        hides = hidden and AppLauncher.can_hide()
+        log.info(
+            f"Running {app.name}{' hidden' if hides else ''} with script "
+            f"{LoggerExt._log_link(script_path, 'open', path=script_path)}"
+            f"{' -- hold Esc to cancel' if hides and CancelScope.current() else ''}"
+        )
+        log.debug(f"Script:\n{script}")
+
+        def failed(why: str, hint: Optional[str], output: str = "", code: Optional[int] = None) -> RuntimeError:
+            said = [why, hint, f"Script: {script_path}"]
+            if output.strip():
+                said.append(f"Output tail:\n{internal._tail(output).rstrip()}")
+            elif code:
+                said.append(f"{app.name} printed nothing: run the script in it by hand to see the line that fails.")
+            error = internal._failed("\n".join(filter(None, said)), script_path, output, code)
+            error.summary = error.summary or why.splitlines()[0]
+            return error
+
+        start = time.time()
+        try:
+            proc = AppLauncher.run(
+                app_exe,
+                args=list(launch_args(AppLauncher.ansi_safe_path(script_path))),
+                timeout=timeout,
+                hidden=hidden,
+            )
+        except OperationCancelled:
+            log.warning(f"{app.name} canceled: the run was ended before it saved, so nothing changed.")
+            raise
+        except subprocess.TimeoutExpired as error:
+            see = f" ({show_with})" if show_with else ""
+            unseen = f" It ran hidden: a dialog it may have opened waited unseen{see}." if hides else ""
+            raise failed(f"{app.name} did not exit within {timeout}s -- killed.{unseen}", known.get(None)) from error
+        except FileNotFoundError as error:
+            raise RuntimeError(f"{app.name} executable not runnable: {error}") from error
+
+        output = internal._output(proc)
+        code = proc.returncode & 0xFFFFFFFF  # as Windows prints a crash
+        log.debug(f"{app.name} return code: {proc.returncode}\n{output}")
+        after = internal._stamp(target)
+        if code:
+            raise failed(f"{app.name} exited with code 0x{code:08X} ({app_exe}).", known.get(code), output, code)
+        if after is None:
+            raise failed(f"{app.name} exited cleanly, but {target} is gone.", None, output, code)
+        if after == before:
+            why = f"{app.name} exited cleanly but never wrote {target}."
+            try:
+                now = Path(script_path).read_text(encoding="utf-8")
+            except OSError as error:
+                why += f"\nThe script is no longer readable: {error}"
+            else:
+                if now != script:
+                    why += (
+                        "\nThe script on disk no longer matches what was handed to it: another "
+                        "process replaced it during the run. Run one at a time."
+                    )
+            raise failed(why, known.get(0), output, code)
+        return ScriptRunResult(target, proc.returncode, output, time.time() - start, script_path)
+
 
 @dataclass
 class ScriptRunResult:
-    """What a successful :func:`run_script_to_artifact` returns.
+    """What a successful run returns (:meth:`ScriptRunner.run_script_to_artifact`,
+    :meth:`ScriptRunner.run_script_in_place`).
 
-    *output* is the combined stdout+stderr text (DCC warnings are diagnostic gold);
-    *returncode* is advisory (see module docstring); *script_path* is where the
-    rendered script was written (already removed on success, kept on failure).
+    *artifact* is the file the run made, or the one it edited; *output* is the combined
+    stdout+stderr text (DCC warnings are diagnostic gold); *returncode* is advisory where
+    the artifact is the judge (see module docstring), and 0 of a run in place;
+    *script_path* is where the script was: one the runner rendered is removed by now, one
+    a caller handed over is still there.
     """
 
     artifact: str
@@ -308,16 +480,26 @@ class ScriptRunResult:
     duration: float
     script_path: str
 
-    #: What a line of the child's that its caller should repeat opens with.
-    #: ``logging`` writes it, given the format ``"::%(levelname)s:: %(message)s"``.
+    #: What a line of the child's that its caller should repeat opens with, printed by a
+    #: script that holds no logger of this toolkit's.
     WARNING = "::WARNING::"
+    #: The levels of a logger's line that its caller should repeat.
+    LOSSES = ("WARNING", "ERROR", "CRITICAL")
+
     @property
     def warnings(self) -> List[str]:
-        """What the child warned of, for whoever asked for the run: the text of
-        each line opening with :attr:`WARNING`. A success says nothing else of
-        its output, so a loss only the child saw is lost again without it."""
-        lines = (line.strip() for line in self.output.splitlines())
-        return [line[len(self.WARNING) :].strip() for line in lines if line.startswith(self.WARNING)]
+        """What the child warned of, for whoever asked for the run: the text of each line
+        opening with :attr:`WARNING` and of each a logger of this toolkit's wrote
+        (``LoggerExt.LINE``), each once. A success says nothing else of its output, so a
+        loss only the child saw is lost again without it."""
+        said = []
+        for line in map(str.strip, self.output.splitlines()):
+            logged = LoggerExt.LINE.match(line)
+            if line.startswith(self.WARNING):
+                said.append(line[len(self.WARNING) :].strip())
+            elif logged and logged[1] in self.LOSSES:
+                said.append(logged[2])
+        return list(dict.fromkeys(said))
 
 
 class ProgressRelay:

@@ -30,6 +30,7 @@ from typing import (
 )
 
 from pythontk.core_utils.engines.scene_export.scene_records import (
+    Away,
     Merge,
     RecordSpec,
     SceneRecords,
@@ -79,6 +80,10 @@ class TransferContext:
             :attr:`RecordSpec.paths` record leaving is resolved absolute from
             it (the other scene lives elsewhere), and one arriving is spelled
             from it.  ``None`` (an unsaved scene) keeps arrivals absolute.
+        place: Whether the scene landed in takes the sent one's place (it was
+            made to hold it, or held nothing): what its tools keep for it alone
+            lands then (:attr:`SceneRecords.HELD`), and never in a scene with a
+            life of its own.
         source_path_base: The other scene's own project root, when its paths
             arrive spelled from it (a referenced module's carrier); a
             hand-off's arrive absolute and need none.
@@ -93,6 +98,7 @@ class TransferContext:
     failed: List[Tuple[Scope, str]] = field(default_factory=list)
     path_base: Optional[str] = None
     source_path_base: Optional[str] = None
+    place: bool = False
 
     def note(self, text: str) -> None:
         """Record one sentence for the report."""
@@ -137,9 +143,10 @@ class RecordTransfer:
     (:meth:`between`), ask the one question worth asking a user first -- does
     the other scene bring anything a merge would keep (:attr:`is_empty`,
     :meth:`summary`) -- then :meth:`apply` merges each record by its
-    :class:`Merge` rule.  A carrier holding only deliverables (the merged
-    scene re-derives them, :attr:`rederive`), its own baseline, or nothing,
-    is empty: it can simply go, with no question.
+    :class:`Merge` rule.  A carrier holding only deliverables (computed from the
+    merged scene, or what a tool stated of nodes that come along:
+    ``SceneStoreBase.merge_carriers``), its own baseline, or nothing,
+    is empty: there is no question to ask.
 
     **A DCC hand-off**: :meth:`sections` is what the producer adds to its
     manifest -- every :attr:`RecordSpec.portable` record the scene holds --
@@ -150,8 +157,8 @@ class RecordTransfer:
     respelled, and merges by its rule.
 
     Pure: the DCC reads its carriers, supplies the :class:`TransferContext`,
-    writes through its store, re-derives :attr:`rederive` with its
-    producers, and carries over what lives on its carrier beside the records.
+    writes through its store, and carries over what lives on its carrier beside
+    the records.
     """
 
     #: The hand-off manifest's section a portable record rides when it names no
@@ -186,7 +193,8 @@ class RecordTransfer:
         current keys, as ``SceneStoreBase.migrate`` brings a scene's own: a record
         under a key it was renamed from (:attr:`RecordSpec.renamed_from`) is
         read under its key, a value already there winning, and one retired
-        whole (:attr:`SceneRecords.RETIRED`) is none."""
+        whole (:attr:`SceneRecords.RETIRED`) is none, nor is the stamp of that
+        file's own ids (:attr:`SceneRecords.OBJECT_ID`)."""
         found = dict(values)
         for spec in records:
             if spec.scope is not scope:
@@ -196,7 +204,7 @@ class RecordTransfer:
                 if value and spec.key not in found:
                     found[spec.key] = value
         if scope is Scope.DELIVERABLE:
-            for key in SceneRecords.RETIRED:
+            for key in (*SceneRecords.RETIRED, SceneRecords.OBJECT_ID):
                 found.pop(key, None)
         return found
 
@@ -256,16 +264,6 @@ class RecordTransfer:
             return False
         containers = [v for v in payload.values() if isinstance(v, (list, Mapping))]
         return not any(containers) if containers else not payload
-
-    @property
-    def rederive(self) -> List[RecordSpec]:
-        """The deliverables to produce again once the merge is applied: every
-        :attr:`Merge.DERIVE` record the other scene held."""
-        return [
-            spec
-            for _scope, _key, spec in self._entries()
-            if spec is not None and spec.merge is Merge.DERIVE
-        ]
 
     @property
     def is_empty(self) -> bool:
@@ -332,8 +330,7 @@ class RecordTransfer:
         The scene's own copy is read from *store* at this moment, not from
         when the merge was planned.  A record the other scene brings and this
         scene lacks is adopted; one both hold is combined by its rule.
-        :attr:`Merge.OWN` and :attr:`Merge.DERIVE` records are not written
-        (the caller re-derives :attr:`rederive`).  An undeclared channel is
+        :attr:`Merge.OWN` and :attr:`Merge.DERIVE` records are not written.  An undeclared channel is
         adopted when *store* has none and otherwise left as the scene's own,
         noted.  One record's failure -- a copy this build cannot read (a newer
         build wrote it), a merge that raised -- is noted and reported in
@@ -556,11 +553,15 @@ class RecordTransfer:
         ctx)`` -- the shot store's is :meth:`ShotTransfer.encode`'s envelope,
         what every consumer decodes, never the bare record); any other
         stored record crosses respelled (:meth:`respell`) through
-        ``ctx.rename`` -- the carrier's spelling.  One record's failure is
-        noted and the others still ship.
+        ``ctx.rename`` -- the carrier's spelling.  What the scene's tools keep
+        for it alone goes too, held for its own application (:meth:`held`).
+        One record's failure is noted and the others still ship.
         """
         out: Dict[str, Any] = {}
-        for spec in (s for s in store.records() if s.portable):
+        held = cls.held(store, ctx)
+        if held:
+            out[cls.RECORDS_SECTION] = {SceneRecords.HELD.key: held}
+        for spec in (s for s in store.records() if s.portable and s is not SceneRecords.HELD):
             owner = (owners or {}).get(spec.key)
             hook = getattr(owner, "transfer_out", None)
             section_out = cls._section_hook(spec, "section_out")
@@ -586,6 +587,55 @@ class RecordTransfer:
             else:
                 out.setdefault(cls.RECORDS_SECTION, {})[spec.key] = payload
         return out
+
+    @classmethod
+    def held(cls, store, ctx: TransferContext) -> Dict[str, Dict[str, str]]:
+        """What only a scene of the application that made it reads, by application
+        and record key: *store*'s own private records that no hand-off merges
+        (:attr:`Away.HELD`), each the text it is stored as, its paths absolute; and
+        what the scene holds of another application's (:attr:`SceneRecords.HELD`),
+        as it came. One that stays behind (:attr:`Away.STAYS`) is noted."""
+        scope, known = Scope.PRIVATE, {}
+        for spec in store.records():
+            if spec.scope is scope:
+                known.update(dict.fromkeys((spec.key, *spec.renamed_from), spec))
+        out = {app: dict(texts) for app, texts in (SceneRecords.HELD.load(store) or {}).items() if app != store.HOST}
+        own: Dict[str, str] = {}
+        for key, text in store.channels(scope).items():
+            spec = known.get(key)
+            if spec is None:  # a tool's that is not installed where this is read
+                own[key] = text
+            elif spec.portable or spec.away is Away.TOLD or cls._holds_nothing(text):
+                continue
+            elif spec.away is Away.STAYS:
+                ctx.note(f"{spec.owner}: what it keeps to undo its work stays in the scene it was done in.")
+            else:
+                payload = spec.decode(text) if spec.paths else None
+                own[key] = text if payload is None else spec.encode(cls.absolute_paths(payload, ctx, spec.path_keys))
+        if own and store.HOST:
+            out[store.HOST] = own
+        return out
+
+    @classmethod
+    def _give_back(cls, held: Mapping[str, Mapping[str, str]], store, ctx: TransferContext) -> None:
+        """Land what :meth:`held` sent in *store*'s scene, where that takes the sent
+        one's place: its own application's records as its own again, none over one it
+        has, and the others' held on."""
+        if not ctx.place or not isinstance(held, Mapping):
+            return
+        known = {spec.key: spec for spec in store.records() if spec.scope is Scope.PRIVATE}
+        for key, text in (held.get(store.HOST) or {}).items():
+            spec = known.get(key)
+            if store.read(Scope.PRIVATE, key):
+                continue
+            payload = spec.decode(text) if spec is not None and spec.paths else None
+            if payload is None:
+                store.write(Scope.PRIVATE, key, text)
+            else:
+                spec.save(store, cls.arriving_paths(payload, ctx, spec.path_keys))
+        others = {app: dict(texts) for app, texts in held.items() if app != store.HOST}
+        if others:
+            SceneRecords.HELD.save(store, {**others, **(SceneRecords.HELD.load(store) or {})})
 
     @staticmethod
     def _section_hook(spec: RecordSpec, name: str) -> Optional[Callable[..., Any]]:
@@ -614,6 +664,8 @@ class RecordTransfer:
         through ``ctx.rename``), and the record merges by its rule
         (:meth:`merge_record`; a generic payload is respelled there through
         ``ctx.rename`` -- the carrier's spelling resolved to this scene).
+        What was held for an application (:meth:`held`) is its scene's own
+        again, or held on (:attr:`TransferContext.place`).
         Best-effort per record: a bad payload is noted and never costs the
         import.
 
@@ -635,7 +687,9 @@ class RecordTransfer:
             hook = getattr(owner, "transfer_in", None)
             section_in = cls._section_hook(spec, "section_in")
             try:
-                if hook is not None:
+                if spec is SceneRecords.HELD:
+                    cls._give_back(payload, store, ctx)
+                elif hook is not None:
                     hook(payload, ctx)
                 elif section_in is not None:
                     record = section_in(payload, ctx)

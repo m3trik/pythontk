@@ -321,7 +321,7 @@ class PureSequenceHost:
             image_format=image_format,
             **overrides,
         )
-        os.replace(capture.frames[0], filepath)
+        FileUtils.replace_file(capture.frames[0], filepath)
 
     def capture_movie(
         self,

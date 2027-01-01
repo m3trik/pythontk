@@ -406,46 +406,66 @@ class _MathClusteringInternal:
             # Only 2 clusters
             return (centers[0] + centers[1]) / 2.0
 
-    @staticmethod
-    def _triangle_weights(p, a, b, c):
+    #: Under this share of its longest edge a triangle's height is lost to
+    #: rounding where a point's region is read (:meth:`_triangle_weights`).
+    _NEEDLE = 1e-4
+
+    @classmethod
+    def _triangle_weights(cls, p, a, b, c):
         """The point of triangle ``abc`` nearest ``p``, as the weights of its
         three corners (Ericson, Real-Time Collision Detection, 5.1.5): the
         point's region is read off its corner products, so a point past an
         edge or a corner is measured to that edge or corner, not to the
-        triangle's plane. The four arrays broadcast (``(..., 3)`` each).
+        triangle's plane. A needle (:attr:`_NEEDLE`) has no region to read:
+        each of its edges is tried. The four arrays broadcast (``(..., 3)``
+        each).
 
         Returns:
             ``(..., 3)`` weights, each within 0 and 1, summing to 1.
         """
         import numpy as np
 
-        ab, ac, ap = b - a, c - a, p - a
-        d1, d2 = (ab * ap).sum(-1), (ac * ap).sum(-1)
-        bp = p - b
-        d3, d4 = (ab * bp).sum(-1), (ac * bp).sum(-1)
-        cp = p - c
-        d5, d6 = (ab * cp).sum(-1), (ac * cp).sum(-1)
+        def dot(u, v):
+            return np.einsum("...i,...i->...", u, v)
+
+        def share(part, whole):
+            return part / np.where(whole != 0, whole, 1.0)
+
+        def within(x):  # np.clip to 0 and 1, which on a few rows costs several times this
+            return np.minimum(np.maximum(x, 0.0), 1.0)
+
+        ab, ac, ap, bp, cp = b - a, c - a, p - a, p - b, p - c
+        d1, d2, d3, d4, d5, d6 = dot(ab, ap), dot(ac, ap), dot(ab, bp), dot(ac, bp), dot(ab, cp), dot(ac, cp)
         va, vb, vc = d3 * d6 - d5 * d4, d5 * d2 - d1 * d6, d1 * d4 - d3 * d2
         total = va + vb + vc
         safe = np.where(np.abs(total) > 1e-300, total, 1.0)
-        v, w = vb / safe, vc / safe
-        weights = np.stack([1.0 - v - w, v, w], axis=-1)  # inside the face
-        zero, one = np.zeros_like(v), np.ones_like(v)
+        v, w = vb / safe, vc / safe  # inside the face
+        for region, to_b, to_c in (
+            ((va <= 0) & (d4 >= d3) & (d5 >= d6), None, share(d4 - d3, (d4 - d3) + (d5 - d6))),  # edge bc
+            ((vb <= 0) & (d2 >= 0) & (d6 <= 0), 0.0, share(d2, d2 - d6)),  # edge ac
+            ((d6 >= 0) & (d5 <= d6), 0.0, 1.0),  # corner c
+            ((vc <= 0) & (d1 >= 0) & (d3 <= 0), share(d1, d1 - d3), 0.0),  # edge ab
+            ((d3 >= 0) & (d4 <= d3), 1.0, 0.0),  # corner b
+            ((d1 <= 0) & (d2 <= 0), 0.0, 0.0),  # corner a
+        ):
+            v, w = np.where(region, 1.0 - to_c if to_b is None else to_b, v), np.where(region, to_c, w)
 
-        def put(region, values):
-            weights[region] = np.stack(values, axis=-1)[region]
-
-        span = (d4 - d3) + (d5 - d6)
-        along = (d4 - d3) / np.where(span != 0, span, 1.0)
-        put((va <= 0) & ((d4 - d3) >= 0) & ((d5 - d6) >= 0), [zero, 1.0 - along, along])  # edge bc
-        along = d2 / np.where((d2 - d6) != 0, d2 - d6, 1.0)
-        put((vb <= 0) & (d2 >= 0) & (d6 <= 0), [1.0 - along, zero, along])  # edge ac
-        put((d6 >= 0) & (d5 <= d6), [zero, zero, one])  # corner c
-        along = d1 / np.where((d1 - d3) != 0, d1 - d3, 1.0)
-        put((vc <= 0) & (d1 >= 0) & (d3 <= 0), [1.0 - along, along, zero])  # edge ab
-        put((d3 >= 0) & (d4 <= d3), [zero, one, zero])  # corner b
-        put((d1 <= 0) & (d2 <= 0), [one, zero, zero])  # corner a
-        return np.clip(weights, 0.0, 1.0)
+        bc = c - b
+        longest = np.maximum(np.maximum(dot(ab, ab), dot(ac, ac)), dot(bc, bc))
+        across = dot(ab, ab) * dot(ac, ac) - dot(ab, ac) ** 2  # twice the area, squared
+        needle = np.broadcast_to(across <= (cls._NEEDLE * longest) ** 2, v.shape)
+        if needle.any():
+            rows = np.nonzero(needle)
+            ab, ac, bc, ap, bp = (np.broadcast_to(x, v.shape + (3,))[rows] for x in (ab, ac, bc, ap, bp))
+            sides = [within(share(dot(x, y), dot(x, x))) for x, y in ((ab, ap), (ac, ap), (bc, bp))]
+            inside = (v[rows] >= 0) & (w[rows] >= 0) & (v[rows] + w[rows] <= 1)
+            to_b = np.stack([sides[0], 0 * sides[1], 1 - sides[2], np.where(inside, v[rows], 0.0)])
+            to_c = np.stack([0 * sides[0], sides[1], sides[2], np.where(inside, w[rows], 0.0)])
+            off = to_b[..., None] * ab + to_c[..., None] * ac - ap
+            best = dot(off, off).argmin(0), np.arange(len(rows[0]))
+            v[rows], w[rows] = to_b[best], to_c[best]
+        v, w = within(v), within(w)
+        return np.stack([within(1.0 - v - w), v, w], axis=-1)
 
     @staticmethod
     def connected_components(count: int, groups) -> List[int]:

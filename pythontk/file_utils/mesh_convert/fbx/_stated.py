@@ -16,7 +16,6 @@ from typing import (
     Any,
     Collection,
     Dict,
-    Iterable,
     List,
     Mapping,
     Optional,
@@ -28,6 +27,7 @@ from typing import (
 from pythontk.core_utils.engines.scene_export._effect_keys import EffectKeys
 from pythontk.core_utils.engines.scene_export.material_record import MaterialFamilies
 from pythontk.core_utils.engines.scene_export.scene_records import NodeNames, SceneRecords
+from pythontk.file_utils._file_utils import FileUtils
 from pythontk.file_utils.mesh_convert.fbx_file import FbxFile
 from pythontk.file_utils.mesh_convert.fbx._codec import LOG_NAME, _Record, _TakeCurves
 
@@ -71,39 +71,6 @@ class _Stated:
 
     def __init__(self, fm):
         self._fm = fm
-
-    def _model_paths(self, roots: Iterable[_Record]) -> Tuple[List[int], List[str]]:
-        """Every Model's id and its path from the root (``"|grp|a:Box"``), in
-        file order: what a record's target is joined to
-        (``SceneRecords.TRANSPORT.join``)."""
-        roots = list(roots)
-        names: Dict[int, str] = {}
-        for name, record in self._fm._models(roots):
-            head = self._fm._scalars(record)
-            if head and isinstance(head[0], int):
-                names[head[0]] = name or ""
-        above: Dict[int, int] = {}
-        for root in roots:
-            if root.name != b"Connections":
-                continue
-            for row in map(self._fm._scalars, root.children):
-                if (
-                    len(row) >= 3
-                    and row[0] == b"OO"
-                    and row[1] in names
-                    and row[2] in names
-                ):
-                    above[row[1]] = row[2]
-
-        def path(uid: int) -> str:
-            steps, seen = [], set()
-            while uid in names and uid not in seen:  # cycle-safe
-                seen.add(uid)
-                steps.append(names[uid])
-                uid = above.get(uid, 0)
-            return "|" + "|".join(reversed(steps))
-
-        return list(names), [path(uid) for uid in names]
 
     @staticmethod
     def legacy_material_values(
@@ -195,21 +162,18 @@ class _Stated:
         in the log: a leaf several materials share binds none, and a material
         several entries bind alike (an exact name ranks over a leaf) takes
         none."""
-        names = {name: [name] for name in materials}
-        leaf_index: Dict[str, List[str]] = {}
-        for name in materials:
-            leaf_index.setdefault(name.rsplit(":", 1)[-1], []).append(name)
+        names = list(materials)
         claims: Dict[str, Dict[str, List[str]]] = {}
         for entry_name in entries:
-            found, status, leaves = NodeNames.resolve(entry_name, names, leaf_index)
+            found, status, leaves = NodeNames.resolve(entry_name, names)
             if status == "ambiguous":
                 logger.warning(
                     "FBX materials: %s is stated on none of %s, which share its leaf.",
                     entry_name,
                     ", ".join(leaves),
                 )
-            for name in found or ():
-                claims.setdefault(name, {}).setdefault(status, []).append(entry_name)
+            for index in found:
+                claims.setdefault(names[index], {}).setdefault(status, []).append(entry_name)
         joined: Dict[str, Mapping[str, Any]] = {}
         for name, ranked in claims.items():
             best = ranked.get("exact") or ranked.get("leaf") or []
@@ -223,8 +187,22 @@ class _Stated:
                 )
         return {name: joined[name] for name in materials if name in joined}
 
-    def state_presence(self, src: str, dst: Optional[str] = None) -> Dict[str, Any]:
+    def state_presence(
+        self, src: str, dst: Optional[str] = None, logger: Any = None
+    ) -> Dict[str, Any]:
         """What :meth:`FbxMedia.state_presence` documents."""
+        log = logger or logging.getLogger(LOG_NAME)
+        try:
+            return {"models": self._state_presence(src, dst, log)}
+        except Exception as error:  # noqa: BLE001 - a host's step: the write already happened
+            if logger is None:
+                raise
+            log.warning("%s does not say when each object is shown: %s", src, error)
+            log.debug("FBX presence not stated.", exc_info=True)
+            return {"models": []}
+
+    def _state_presence(self, src: str, dst: Optional[str], log: Any) -> List[str]:
+        """The models :meth:`state_presence` changed."""
         from pythontk.file_utils.mesh_convert._visibility import _Visibility
 
         spec = SceneRecords.VISIBILITY
@@ -233,21 +211,23 @@ class _Stated:
             open(src, "rb") as fh,
             mmap.mmap(fh.fileno(), 0, access=mmap.ACCESS_READ) as buf,
         ):
+            if FileUtils.find_mapped(buf, spec.key.encode()) < 0:  # never parsed for nothing
+                return []
             version, roots, footer_id, magic = self._fm._load(buf)
             record = self._fm.reader_records(
                 self._fm._carrier_channels(roots, (spec.key,))
             ).get(spec.key)
             record, refusal = SceneRecords.accepted(spec, record)
             if refusal:
-                logger.warning("FBX visibility not stated: %s", refusal)
-                return {"models": []}
+                log.warning("FBX visibility not stated: %s", refusal)
+                return []
             curves = _Visibility.record_curves(record)
             if not any(
                 channel in ("visibility", "opacity")
                 for clip in curves.values()
                 for _t, channel in clip
             ):
-                return {"models": []}
+                return []
             hlen = self._fm._header_fmt(version >= 7500)[1]
             takes = _TakeCurves(self._fm, roots, hlen)
             windows: Dict[str, Tuple[int, int]] = {}
@@ -257,9 +237,12 @@ class _Stated:
                 if hi > lo:
                     windows[name] = (lo, hi)
             _current, fps = self._fm._takes_settings(takes.sections)
-            ids, paths = self._model_paths(roots)
+            graph = self._fm._model_graph(takes.sections[b"Objects"], takes.sections.get(b"Connections"))
+            uids, objects = self._fm._record_ids(graph)
             prop, component = "Visibility", "d|Visibility"
             runs: Dict[str, Dict[str, List[Tuple[float, int]]]] = {}
+            unmet: List[str] = []
+            labels = {EffectKeys.target(entry): entry["target"] for entry in record.get("curves") or ()}
             for clip, channels in _Visibility.in_takes(curves, windows).items():
                 for target in dict.fromkeys(
                     t for t, c in channels if c in ("visibility", "opacity")
@@ -271,20 +254,16 @@ class _Stated:
                     runs.setdefault(target, {})[clip] = EffectKeys.presence(*stated_by)
             for target, clips in runs.items():
                 clips = {clip: r for clip, r in clips.items() if clip in windows}
-                nodes, status = SceneRecords.TRANSPORT.join(target, paths)
+                nodes = _Visibility.target_nodes(objects, target)
                 if not nodes:
                     if clips:
-                        logger.warning(
-                            "FBX visibility: %s's presence plays on no one object (%s).",
-                            target,
-                            status,
-                        )
+                        unmet.append(labels.get(target, target))
                     continue
                 hidden = any(not on for r in clips.values() for _t, on in r)
                 for index in nodes:
                     for clip, found in clips.items():
                         lo, hi = windows[clip]
-                        curve = takes.find(clip, ids[index], prop, component)
+                        curve = takes.find(clip, uids[index], prop, component)
                         if curve is None and not hidden:
                             continue
                         keys = self._switch_keys(found, lo, hi, fps)
@@ -293,7 +272,7 @@ class _Stated:
                         if curve is None:
                             curve = takes.curve(
                                 clip,
-                                ids[index],
+                                uids[index],
                                 prop,
                                 component,
                                 prop,
@@ -308,14 +287,16 @@ class _Stated:
                             [len(keys)],
                             hlen,
                         )
-                        stated[paths[index].rsplit("|", 1)[-1]] = None
+                        stated[graph["names"][uids[index]]] = None
+            if unmet:
+                log.warning("FBX visibility: %s.", SceneRecords.unmet(spec, unmet))
             if not stated:
-                return {"models": []}
+                return []
             takes.close()
             target_path = dst or src
             part = self._fm._write_part(target_path, version, roots, footer_id, magic)
         self._fm._promote(part, target_path)
-        return {"models": list(stated)}
+        return list(stated)
 
     @staticmethod
     def _switch_keys(
@@ -460,47 +441,17 @@ class _Stated:
                         and row[3].decode("utf-8", "replace") in self._fm.LIGHT_ROWS
                     ):
                         animated.add(row[2])
-            # Each entry joins a Model by the format guide's name rule
-            # (``NodeNames.TEXT``), as every reader binds a record's name
-            # (``_Media.resolve_entries``): every Model a candidate, the exact
-            # name first, else the leaf, namespace-blind, a tie broken by the
-            # path's trailing names. A tie whose Models all hold one light (an
-            # instance) is that light; any other binds none.
-            from pythontk.file_utils.mesh_convert._media import _Media
-
-            by_name: Dict[str, List[dict]] = {}
-            lineage: Dict[int, Tuple[str, ...]] = {}
-            held_at: Dict[str, Set[Optional[int]]] = {}
-            for uid, model_path in zip(*self._model_paths(roots)):
-                steps = tuple(model_path.split("|")[1:])
-                node = {"uid": uid}
-                by_name.setdefault(steps[-1], []).append(node)
-                lineage[id(node)] = steps
-                held_at.setdefault("/".join(steps), set()).add(holder.get(uid))
-            leaves: Dict[str, List[str]] = {}
-            for full in by_name:
-                leaves.setdefault(full.rsplit(":", 1)[-1], []).append(full)
-            paths = list(lights)
-            hierarchies = [[step for step in path.split("|") if step] for path in paths]
-            joined = _Media(None).resolve_entries(
-                [{"name": h[-1] if h else "", "hierarchy": h} for h in hierarchies],
-                by_name,
-                leaves,
-                lineage,
-            )
+            graph = self._fm._model_graph(*(next((r for r in roots if r.name == n), None) for n in (b"Objects", b"Connections")))
+            uids, objects = self._fm._record_ids(graph)
             hlen = self._fm._header_fmt(version >= 7500)[1]
-            for path, (nodes, status, tied) in zip(paths, joined):
+            for path, nodes in zip(lights, objects.standing(path.strip("|").split("|") for path in lights)):
                 rows = lights[path]
-                if nodes:
-                    found = {holder.get(node["uid"]) for node in nodes}
-                elif status == "ambiguous":
-                    found = set().union(*(held_at.get(at, {None}) for at in tied))
-                    if len(found) > 1 or None in found:  # a tie is never guessed
-                        report["ambiguous"].append(path)
-                        continue
-                else:
+                # Several that all hold one light (an instance) are that light.
+                found = {holder.get(uids[index]) for index in nodes}
+                if len(found) > 1:
+                    report["ambiguous"].append(path)
                     continue
-                if None in found:  # a Model that holds no light
+                if found <= {None}:  # no Model, or one that holds no light
                     continue
                 (attribute,) = found
                 if rows is None:

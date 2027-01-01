@@ -97,7 +97,8 @@ class TestTheFactorTable(unittest.TestCase):
             ("areaLight", True, 1e-4),
             ("aiAreaLight", True, 1e-4),
             ("areaLight", False, 1.0),
-            ("directionalLight", None, 1.0),
+            ("directionalLight", False, 1.0),
+            ("directionalLight", True, 1.0),
         ):
             with self.subTest(light=light_type, normalize=normalize):
                 got = LightFactors.to_statement(a, light_type, 1.0, normalize=normalize)
@@ -164,8 +165,8 @@ class TestTheFactorTable(unittest.TestCase):
 
     def test_a_light_the_table_has_no_entry_for_is_refused_by_name(self):
         with self.assertRaises(ValueError) as caught:
-            LightFactors.from_statement(self.sender, "directionalLight", 1.0, normalize=False)
-        self.assertIn("directionalLight", str(caught.exception))
+            LightFactors.from_statement(self.sender, "ambientLight", 1.0, normalize=False)
+        self.assertIn("ambientLight", str(caught.exception))
         with self.assertRaises(ValueError) as caught:
             LightFactors.to_statement(self.sender, "aiPhotometricLight", 1.0)
         self.assertIn("photometric", str(caught.exception))

@@ -2,8 +2,10 @@
 # coding=utf-8
 """ExportProfile -- the Scene Exporter panels' export-button contract, once."""
 
+import contextlib
 import logging
 import os
+import tempfile
 import unittest
 
 from pythontk.core_utils.engines.scene_export.export_profile import (
@@ -1465,6 +1467,54 @@ class TestRunTables(unittest.TestCase):
         self.assertEqual(rates[0], ("OFF", None))
         self.assertTrue(all("fps" in label for label, _ in rates[1:]), rates)
         self.assertEqual(list(ExportProfile.BAKE_RANGE_OPTIONS.values())[0], None)
+
+
+class TestExportScenesWrite(unittest.TestCase):
+    """Export Scene's write, the same in both hosts."""
+
+    class _Host:
+        SCENE_WRITERS = {"fbx": "_fbx", "obj": "_obj"}
+
+        def __init__(self):
+            self.done, self.resting = [], False
+
+        @contextlib.contextmanager
+        def at_rest(self):
+            self.resting = True
+            try:
+                yield
+            finally:
+                self.resting = False
+
+        def _fbx(self, path, options, progress):
+            progress(text="writing")
+            self.done.append(("fbx", os.path.isdir(os.path.dirname(path)), self.resting))
+
+        def _obj(self, path, options, progress):
+            self.done.append(("obj", os.path.isdir(os.path.dirname(path)), self.resting))
+
+    def _write(self, host, file_format, animated=True):
+        with tempfile.TemporaryDirectory() as root:
+            path = os.path.join(root, "new", f"a.{file_format}")
+            options = {"include_animation": animated}
+            self.assertEqual(
+                ExportProfile.write_scene(host, path, file_format, options, at_rest=host.at_rest), path
+            )
+
+    def test_a_format_that_carries_animation_is_written_at_rest(self):
+        host = self._Host()
+        self._write(host, "fbx")
+        self._write(host, "fbx", animated=False)
+        self._write(host, "obj")
+        self.assertEqual(host.done, [("fbx", True, True), ("fbx", True, False), ("obj", True, False)])
+        self.assertFalse(host.resting)
+
+    def test_a_format_the_host_does_not_write_is_refused_before_a_folder_is_made(self):
+        with tempfile.TemporaryDirectory() as root:
+            path = os.path.join(root, "new", "a.stl")
+            with self.assertRaisesRegex(ValueError, "Unknown export format 'stl'.*fbx.*obj"):
+                ExportProfile.write_scene(self._Host(), path, "stl", {}, at_rest=contextlib.nullcontext)
+            self.assertEqual(os.listdir(root), [])
 
 
 if __name__ == "__main__":

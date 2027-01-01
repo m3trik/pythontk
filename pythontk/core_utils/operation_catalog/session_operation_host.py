@@ -65,7 +65,6 @@ import threading
 import time
 from pathlib import Path
 from typing import (
-    IO,
     Any,
     Callable,
     Dict,
@@ -84,6 +83,7 @@ from pythontk.core_utils.operation_catalog.batch_operation_host import (
     _RunFolderInternal,
 )
 from pythontk.core_utils.operation_catalog.outcome import Issue, OpRequest, Outcome
+from pythontk.file_utils.file_lock import FileLock
 from pythontk.file_utils.job_queue import JobQueue
 
 
@@ -147,42 +147,6 @@ class _SessionOperationHostInternal(_RunFolderInternal):
             tag = tag[:70] + "-" + hashlib.sha1(tag.encode("utf-8")).hexdigest()[:9]
         return Path(TempArtifacts("ops_session", max_age_days=2).dir_path(name=tag))
 
-    @staticmethod
-    def _lock(path: Path) -> Optional[IO[bytes]]:
-        """An exclusive lock on *path*, held until the handle closes or this
-        process ends; ``None`` when another process holds it."""
-        handle = open(path, "a+b")
-        try:
-            if os.name == "nt":
-                import msvcrt
-
-                handle.seek(0)
-                msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
-            else:
-                import fcntl
-
-                fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except OSError:
-            handle.close()
-            return None
-        return handle
-
-    @classmethod
-    def _held(cls, path: Path) -> bool:
-        """Whether a process holds the lock on *path* (taken and let go at once to see)."""
-        if not path.exists():
-            return False
-        handle = cls._lock(path)
-        if handle is None:
-            return True
-        if os.name == "nt":  # at once: Windows may let a closed handle's lock go late
-            import msvcrt
-
-            handle.seek(0)
-            msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
-        handle.close()
-        return False
-
     # -- in the instance ---------------------------------------------------------
     @classmethod
     def _progress(cls, run: Path) -> Callable[[float, str], None]:
@@ -192,7 +156,7 @@ class _SessionOperationHostInternal(_RunFolderInternal):
         def report(fraction: float, message: str) -> None:
             try:
                 cls._write(path, json.dumps([fraction, message]))
-            except OSError:  # the caller held it open (Windows): the next one lands
+            except OSError:  # held open past the write's wait (Windows): the next one lands
                 pass
 
         return report
@@ -345,7 +309,7 @@ class _SessionOperationHostInternal(_RunFolderInternal):
         """Whether an instance serves (or is starting to serve) the session:
         it holds the instance lock and has not stopped."""
         return (
-            self._held(self.folder / self.INSTANCE_LOCK)
+            self._instance_lock.is_held()
             and self._worker().get("state") != "stopped"
         )
 
@@ -458,9 +422,11 @@ class _SessionOperationHostInternal(_RunFolderInternal):
         self, exe: str, args: Sequence[str], work: Path, env: Any
     ) -> subprocess.Popen:
         """The instance, bound to this process (it dies with it), its output
-        drained into the session's log."""
+        in the session's log: drained into it, or a hidden one's own."""
         from pythontk.core_utils.app_launcher import AppLauncher
 
+        if self.host.hidden and AppLauncher.can_hide():
+            return self._launch_logged(exe, args, work, env, hidden=True)
         log = open(self.folder / self.LOG_FILE, "wb")
         try:
             proc = AppLauncher.spawn(
@@ -501,11 +467,19 @@ class _SessionOperationHostInternal(_RunFolderInternal):
         env = dict(env if env is not None else AppLauncher.process_environ())
         for name in ("TMPDIR", "TEMP", "TMP"):
             env[name] = str(temp)
+        return self._launch_logged(exe, args, work, env, detached=True)
+
+    def _launch_logged(
+        self, exe: str, args: Sequence[str], work: Path, env: Any, **how: Any
+    ) -> subprocess.Popen:
+        """The instance launched (*how*: as ``AppLauncher.launch`` takes it), its
+        output straight into the session's log."""
+        from pythontk.core_utils.app_launcher import AppLauncher
+
         log = self.folder / self.LOG_FILE
         log.write_bytes(b"")  # this instance's output only
-        proc = AppLauncher.launch(
-            exe, args=list(args), cwd=str(work), detached=True, env=env, log=str(log)
-        )
+        how.setdefault("detached", False)
+        proc = AppLauncher.launch(exe, args=list(args), cwd=str(work), env=env, log=str(log), **how)
         if proc is None:
             raise RuntimeError(f"it could not be launched ({exe})")
         return proc
@@ -542,7 +516,7 @@ class _SessionOperationHostInternal(_RunFolderInternal):
         pid = (
             worker.get("pid") if worker.get("state") != "stopped" else None
         )  # a stopped one's pid is gone
-        if pid and self._held(self.folder / self.INSTANCE_LOCK):
+        if pid and self._instance_lock.is_held():
             stopped = bool(AppLauncher.close_process(int(pid), force=True))
         proc = self._proc
         if proc is not None and proc.poll() is None:
@@ -551,11 +525,11 @@ class _SessionOperationHostInternal(_RunFolderInternal):
         deadline = time.monotonic() + 10.0
         while (
             stopped
-            and self._held(self.folder / self.INSTANCE_LOCK)
+            and self._instance_lock.is_held()
             and time.monotonic() < deadline
         ):
             time.sleep(0.05)
-        return stopped and not self._held(self.folder / self.INSTANCE_LOCK)
+        return stopped and not self._instance_lock.is_held()
 
     def _read_progress(
         self, run: Path, seen: List[Any], on_progress: Callable[[float, str], None]
@@ -754,7 +728,9 @@ class SessionOperationHost(_SessionOperationHostInternal):
 
     Raises:
         ValueError: *host* serves its run folders itself (``command``) and
-            gives no way to serve a session (``serve``): it cannot be kept.
+            gives no way to serve a session (``serve``): it cannot be kept; or
+            *keep* with a host that hides its instances (``hidden``): one ends
+            with the process that started it.
     """
 
     def __init__(
@@ -770,6 +746,11 @@ class SessionOperationHost(_SessionOperationHostInternal):
                 f"the {name} runner serves its run folders itself (command) and has no "
                 "way to serve a session (serve), so it is launched per call and cannot be kept"
             )
+        if keep is not None and host.hidden:
+            raise ValueError(
+                f"the {name} runner hides its instances (hidden), and a hidden one ends with "
+                "the process that started it, so it cannot be kept beyond this one"
+            )
         self.host = host
         self.session = str(session)
         self.name = name
@@ -783,8 +764,10 @@ class SessionOperationHost(_SessionOperationHostInternal):
         self._drain: Optional[threading.Thread] = None
         #: The instance (its pid) that served this runner's last call.
         self._last: Optional[str] = None
-        #: This runner's hold on the session (:meth:`claim`), or ``None``.
-        self._claim: Optional[IO[bytes]] = None
+        #: Held by whatever instance serves the session, so it says whether one is up.
+        self._instance_lock = FileLock(self.folder / self.INSTANCE_LOCK)
+        #: This runner's hold on the session (:meth:`claim`).
+        self._claim = FileLock(self.folder / self.CLAIM_FILE)
         #: The instance this runner keeps, by its host's key (``instance``):
         #: ``None`` is the runner's default.
         self.key: Optional[str] = None
@@ -927,9 +910,7 @@ class SessionOperationHost(_SessionOperationHostInternal):
         Returns:
             Whether this runner holds the session now (asking again keeps it).
         """
-        if self._claim is None:
-            self._claim = self._lock(self.folder / self.CLAIM_FILE)
-        return self._claim is not None
+        return self._claim.acquire()
 
     def close(self) -> None:
         """End the instance this process started, letting it release the
@@ -937,14 +918,7 @@ class SessionOperationHost(_SessionOperationHostInternal):
         and a kept one (:attr:`keep`) its lease's. A claim (:meth:`claim`) is let go."""
         for runner in list(self._instances.values()):
             runner.close()
-        claim, self._claim = self._claim, None
-        if claim is not None:
-            if os.name == "nt":  # at once: Windows may let a closed handle's lock go late
-                import msvcrt
-
-                claim.seek(0)
-                msvcrt.locking(claim.fileno(), msvcrt.LK_UNLCK, 1)
-            claim.close()
+        self._claim.release()
         if self.keep is not None:
             return
         with self._guard:
@@ -986,14 +960,8 @@ class SessionOperationHost(_SessionOperationHostInternal):
             The exit code the instance ends with: 0 when it served until told to end.
         """
         folder = Path(folder)
-        deadline = time.monotonic() + cls.LOCK_WAIT
-        lock = cls._lock(folder / cls.INSTANCE_LOCK)
-        while (
-            lock is None and time.monotonic() < deadline
-        ):  # the one before it is still letting go
-            time.sleep(0.05)
-            lock = cls._lock(folder / cls.INSTANCE_LOCK)
-        if lock is None:
+        lock = FileLock(folder / cls.INSTANCE_LOCK)
+        if not lock.acquire(cls.LOCK_WAIT):  # the one before it may still be letting go
             print("another instance serves this session", file=sys.stderr, flush=True)
             return 1
         from pythontk.core_utils.handoff.app_handoff import HandoffBridge
@@ -1033,5 +1001,5 @@ class SessionOperationHost(_SessionOperationHostInternal):
             return 1
         finally:
             cls._finish(held.get("files"))
-            lock.close()
+            lock.release()
         return 0

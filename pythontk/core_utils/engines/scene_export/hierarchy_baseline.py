@@ -498,9 +498,10 @@ class HierarchyBaselineStore:
     def _record(cls) -> Tuple[object, bool]:
         """``(record, own)``: the stored record, and whether this scene owns it
         (``STORE.written_here`` of its writer stamp)."""
-        record = SceneRecords.HIERARCHY_BASELINE.load(cls.STORE)
+        spec = SceneRecords.HIERARCHY_BASELINE
+        record = spec.load(cls.STORE)
         stamp = HierarchyBaseline.recorded_by(record)
-        return record, cls.STORE.written_here(stamp)
+        return record, cls.STORE.written_here(stamp, in_scene=not spec.stamps_files)
 
     @classmethod
     def is_unreadable(cls) -> bool:

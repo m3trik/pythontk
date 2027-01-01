@@ -77,6 +77,32 @@ class Credentials:
         return Credentials._get_env_credential(target_name)
 
     @staticmethod
+    def read_secure_string(path: str) -> str:
+        """
+        The password in a file PowerShell's `ConvertFrom-SecureString` wrote: encrypted (DPAPI), readable
+        only by the Windows user who wrote it, on that machine.
+        """
+        import ctypes
+        from ctypes import wintypes
+
+        class Blob(ctypes.Structure):
+            _fields_ = [("size", wintypes.DWORD), ("data", ctypes.POINTER(ctypes.c_char))]
+
+        with open(os.path.expanduser(os.path.expandvars(path)), "rb") as f:
+            text = f.read().replace(b"\x00", b"").strip(b"\xff\xfe\xef\xbb\xbf \r\n")
+        secret = bytes.fromhex(text.decode("ascii"))
+        given = Blob(len(secret), ctypes.create_string_buffer(secret, len(secret)))
+        plain = Blob()
+        if not ctypes.windll.crypt32.CryptUnprotectData(
+            ctypes.byref(given), None, None, None, None, 0, ctypes.byref(plain)
+        ):
+            raise PermissionError(f"{path} was not written by this user on this machine")
+        try:
+            return ctypes.string_at(plain.data, plain.size).decode("utf-16-le")
+        finally:
+            ctypes.windll.kernel32.LocalFree(plain.data)
+
+    @staticmethod
     def set_credential(
         target_name: str, username: str, password: str, persist: str = "local_machine"
     ) -> bool:

@@ -212,6 +212,19 @@ function restOf(material) {
   return material.userData.renderEffectsRest;
 }
 
+//: material -> the clips that state a fade of it (fadeOf).
+const fadeClips = new WeakMap();
+
+// How much of *material* the scene's own fade shows now, 0 to 1: the opacity
+// the clip in play states for it (its `render_effects` channel), 1 where that
+// clip states none. For a script that draws a mesh with a shader of its own,
+// where the material's opacity reaches no pixel. The alpha the material holds
+// at rest is no fade: it is the material's own.
+export function fadeOf(material) {
+  if (!action || !fadeClips.get(material)?.has(action.getClip())) return 1;
+  return THREE.MathUtils.clamp(material.opacity, 0, 1);
+}
+
 // The rules are per MATERIAL but have to be installed on every MESH wearing
 // one. The track binding needs a single representative mesh per material
 // instance (two would drive the same property twice a frame), and an
@@ -252,8 +265,8 @@ export async function wirePointerTracks(gltf) {
   // glTF material index -> the three.js materials the loader built from it.
   // Through the loader's own association map, which it carries onto the
   // variants it clones (vertex colours, flat shading), rather than by name:
-  // the copied material keeps its source's NAME on purpose, so the lightmap
-  // pass -- which binds by name -- still recognises it.
+  // the copied material keeps its source's NAME on purpose, so what a record
+  // states of a material -- found by name -- still reaches it.
   const byIndex = new Map();
   gltf.scene.traverse((node) => {
     // A multi-material mesh has no `.material.opacity` to bind; the loader
@@ -310,6 +323,10 @@ export async function wirePointerTracks(gltf) {
           // built before `render_effects` v2) plays on the material as its
           // glTF alphaMode states it: the standard reading, kept.
           rest.legacy = !channel.extras?.render_effects;
+          if (!rest.legacy) {
+            if (!fadeClips.has(material)) fadeClips.set(material, new Set());
+            fadeClips.get(material).add(clip);
+          }
           ruled.add(material);
         }
         const glow = glowTrack(mesh, material, channel);

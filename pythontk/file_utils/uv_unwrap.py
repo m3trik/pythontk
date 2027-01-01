@@ -6,6 +6,7 @@ Exposed through the pythontk root: ``ptk.UvUnwrap``.
 """
 
 import logging
+import math
 import os
 import subprocess
 from dataclasses import dataclass
@@ -109,6 +110,161 @@ class _UvUnwrapInternal:
             os.path.join(tools, "mof", "**", exe),
             r"{program_files}\MinistryOfFlat*\%s" % exe,
             r"{program_files}\Ministry of Flat*\%s" % exe,
+        )
+
+
+class _UnwrappedObj:
+    """The OBJ an engine wrote, and what is put right in it before a host reads it:
+
+    - a corner written as no number (Ministry of Flat's ``-nan(ind)``, at a face with no size) goes
+      to the middle of its face's other corners;
+    - an island *squashed* to next to nothing for the surface it covers (Ministry of Flat, a thin
+      rim) is laid out again at the layout's own density, its faces unfolded
+      (:class:`~pythontk.geo_utils.uv._unfold.FlatFaces`), above what the engine laid out. Left as
+      it was, its faces read one row of texels, and a pack that evens the islands' density stretches
+      it over the whole tile.
+
+    A sound layout is left as written, to the byte."""
+
+    #: An island under this share of the layout's usual scale (texels to a length) is squashed. What
+    #: the engine stretches on purpose keeps 0.6 of it and more (measured on five dense meshes).
+    SQUASHED = 0.2
+    #: The room left round what is laid out again, as a share of the layout's size.
+    GAP = 0.004
+
+    def __init__(self, path: str):
+        self.path = path
+        with open(path, "r", encoding="utf-8", errors="replace") as f:
+            self.lines = f.readlines()
+        self.points: List[List[float]] = []
+        self.rows: List[int] = []  # each vt's line
+        self.uvs: List[List[float]] = []
+        self.faces: List[Tuple[int, List[int], List[int]]] = []  # its line, its v and vt per corner
+        for i, line in enumerate(self.lines):
+            kind, _, rest = line.partition(" ")
+            if kind == "v":
+                self.points.append([float(x) for x in rest.split()[:3]])
+            elif kind == "vt":
+                try:
+                    uv = [float(x) for x in rest.split()[:2]]
+                except ValueError:  # "-nan(ind)"
+                    uv = [math.nan, math.nan]
+                self.rows.append(i)
+                self.uvs.append(uv)
+            elif kind == "f":
+                corners = [token.split("/") for token in rest.split()]
+                if all(len(c) > 1 and c[1] for c in corners):
+                    self.faces.append((i, *([int(c[k]) - 1 for c in corners] for k in (0, 1))))
+
+    def mend(self) -> str:
+        """Put right what is wrong and write the file if anything was. Returns what was done."""
+        lost, laid = self._place_lost(), 0
+        try:
+            laid = self._lay_squashed()
+        except ImportError:  # no numpy: the layout stands as the engine made it
+            pass
+        if not lost and not laid:
+            return ""
+        with open(self.path, "w", encoding="utf-8", newline="\n") as f:
+            f.writelines(self.lines)
+        return f"{lost} corners placed, {laid} squashed islands laid out again"
+
+    def _place_lost(self) -> int:
+        lost = {n for n, uv in enumerate(self.uvs) if not all(map(math.isfinite, uv))}
+        beside: Dict[int, List[List[float]]] = {n: [] for n in lost}
+        for _line, _v, corners in self.faces if lost else ():
+            for n in lost.intersection(corners):
+                beside[n] += [self.uvs[c] for c in corners if c not in lost]
+        for n in lost:
+            near = beside[n] or [[0.0, 0.0]]
+            self.uvs[n] = [sum(axis) / len(near) for axis in zip(*near)]
+            self.lines[self.rows[n]] = self._row(self.uvs[n])
+        return len(lost)
+
+    @staticmethod
+    def _row(uv) -> str:
+        return f"vt {uv[0]:.6f} {uv[1]:.6f}\n"
+
+    def _lay_squashed(self) -> int:
+        import numpy as np
+
+        from pythontk.math_utils._math_utils import MathUtils
+
+        if not self.faces:
+            return 0
+        points, uvs = np.asarray(self.points), np.asarray(self.uvs)
+        fans = [(f, 0, k, k + 1) for f, (_l, v, _t) in enumerate(self.faces) for k in range(1, len(v) - 1)]
+        owner = np.array([f for f, *_ in fans])
+        at = np.array([[self.faces[f][1][c] for c in cs] for f, *cs in fans])
+        on = np.array([[self.faces[f][2][c] for c in cs] for f, *cs in fans])
+        p, t = points[at], uvs[on]
+        surface = np.linalg.norm(np.cross(p[:, 1] - p[:, 0], p[:, 2] - p[:, 0]), axis=1) / 2
+        e, d = t[:, 1] - t[:, 0], t[:, 2] - t[:, 0]
+        mapped = np.abs(e[:, 0] * d[:, 1] - e[:, 1] * d[:, 0]) / 2
+        # An island: faces that share a vertex at one place on the map.
+        low, span = uvs[np.unique(on)].min(0), float(np.ptp(uvs[np.unique(on)], axis=0).max()) or 1.0
+        place = np.column_stack([at.reshape(-1), np.round((uvs[on.reshape(-1)] - low) / span * 1e6).astype(np.int64)])
+        _, key = np.unique(place, axis=0, return_inverse=True)
+        key = key.reshape(-1, 3)
+        island = np.asarray(MathUtils.connected_components(int(key.max()) + 1, key))[key[:, 0]]
+        count = int(island.max()) + 1
+        real, has = np.bincount(island, surface, count), np.bincount(island, mapped, count)
+        scale = np.sqrt(has / np.maximum(real, 1e-300)) * (real > 0)
+        order = np.argsort(scale)
+        half = np.searchsorted(np.cumsum(real[order]), real.sum() / 2)
+        usual = float(scale[order][min(half, count - 1)])  # what half the surface has, or less
+        # A face with no size holds nothing wherever it lies.
+        squashed = np.flatnonzero((scale < self.SQUASHED * usual) & (real > 1e-9 * real.sum()))
+        if not usual or not len(squashed):
+            return 0
+        self._shelve(self._flat(squashed, island, owner, points, usual), low, uvs[np.unique(on)].max(0))
+        return len(squashed)
+
+    def _flat(self, squashed, island, owner, points, usual):
+        """Each squashed island's pieces, ``(faces, their corners)``, at the scale *usual*, long side level."""
+        import numpy as np
+
+        from pythontk.geo_utils.uv._unfold import FlatFaces
+
+        flat = []
+        for which in squashed:
+            faces = np.unique(owner[island == which]).tolist()
+            for piece in FlatFaces.unfold(points, [self.faces[f][1] for f in faces]):
+                held = [(f, corners * usual) for f, corners in zip(faces, piece) if corners is not None]
+                every = np.vstack([corners for _f, corners in held])
+                middle = every.mean(0)
+                axis = np.linalg.svd(every - middle, full_matrices=False)[2][0]
+                turn = np.array([[axis[0], -axis[1]], [axis[1], axis[0]]])
+                level = (every - middle) @ turn
+                flat.append((np.ptp(level, axis=0), [(f, (c - middle) @ turn - level.min(0)) for f, c in held]))
+        return flat
+
+    def _shelve(self, flat, low, high) -> None:
+        """Lay the pieces in rows above the layout (*low* to *high*), tallest first, and name their
+        corners' new places in their faces' lines."""
+        gap = self.GAP * float(max(high - low))
+        width = max([float(high[0] - low[0])] + [float(size[0]) for size, _ in flat])
+        x, y, tall, added = 0.0, float(high[1]) + gap, 0.0, []
+        for size, held in sorted(flat, key=lambda piece: -piece[0][1]):
+            if x and x + size[0] > width:
+                x, y, tall = 0.0, y + tall + gap, 0.0
+            for f, corners in held:
+                line, _v, _t = self.faces[f]
+                tokens = [token.split("/") for token in self.lines[line].split()[1:]]
+                for token, corner in zip(tokens, corners + [low[0] + x, y]):
+                    added.append(self._row(corner))
+                    token[1] = str(len(self.uvs) + len(added))
+                self.lines[line] = "f " + " ".join("/".join(token) for token in tokens) + "\n"
+            x, tall = x + float(size[0]) + gap, max(tall, float(size[1]))
+        # Every corner ahead of every face, in the order the numbers count them: the engine writes a face
+        # after its own corners, and a reader in one pass (Blender) drops one that names a later line.
+        corners = [self.lines[row] for row in self.rows] + added
+        first = self.faces[0][0]
+        kept = set(self.rows)
+        self.lines = (
+            [line for i, line in enumerate(self.lines[:first]) if i not in kept]
+            + corners
+            + [line for i, line in enumerate(self.lines[first:], first) if i not in kept]
         )
 
 
@@ -533,6 +689,9 @@ class UvUnwrap(HelpMixin, _UvUnwrapInternal):
                     spec.label,
                     result.returncode,
                 )
+            mended = _UnwrappedObj(dst).mend()
+            if mended:
+                logger.debug("%s: %s", spec.label, mended)
             return
 
         if not os.path.isfile(dst):

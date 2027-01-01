@@ -266,11 +266,11 @@ class SpotPlacementTest(unittest.TestCase):
         way = [t - a for t, a in zip(tip, aim)]
         length = math.sqrt(sum(w * w for w in way))
         unit = [c / length for c in way]
-        tail = [tip[i] + unit[i] * SpotPlacement.POINTER for i in range(3)]
+        tail = [tip[i] + unit[i] * SpotPlacement.POINTER_ROOM for i in range(3)]
         rays = self._scene_of(name)
         self.assertFalse(
             rays.occupied_capsule(
-                [tip[i] + unit[i] * 0.01 for i in range(3)], tail, SpotPlacement.POINTER * 0.3
+                [tip[i] + unit[i] * 0.01 for i in range(3)], tail, SpotPlacement.POINTER_ROOM * 0.3
             ),
             "its body in free space, never in the filter or the unit",
         )
@@ -279,6 +279,26 @@ class SpotPlacementTest(unittest.TestCase):
         delivery = (tuple(CASES[name]["delivery"]["low"]), tuple(CASES[name]["delivery"]["high"]))
         feet, _ = place.stand(target, delivery, owners=["SCREW"])
         self.assertGreater(feet[2], -0.26, "a viewpoint stands in the room, never behind its back wall")
+
+    def test_an_arrow_takes_a_spot_with_room_for_all_of_it_before_one_with_room_for_its_head(self):
+        """A pointer is 20 cm long, and a tight place (a screw in a box) has room for no such thing: the first 13 cm
+        behind its tip must be free, and all of it where a spot has that."""
+        part = ("PART", (-0.01, 1.0, -0.01), (0.01, 1.02, 0.01))
+        over = ("OVER", (-0.5, 1.05, -0.5), (0.5, 1.1, 0.5))  # nothing points down at it, nor aslant
+        near = 0.01 + SpotPlacement.GAP + SpotPlacement.POINTER_ROOM + 0.03  # past the head's room, short of the tail's
+        right, left = ("RIGHT", (near, 0.5, -0.5), (near + 0.05, 1.5, 0.5)), ("LEFT", (-near - 0.05, 0.5, -0.5), (-near, 1.5, 0.5))
+
+        def tip(*boxes):
+            rays = BoxRays()
+            for each in (part, over, *boxes):
+                rays.add(*each)
+            at, _aim, found = SpotPlacement(rays=rays)._point(part[1:], eyes=(0.0, 1.01, 1.5), owners=["PART"])
+            self.assertTrue(found)
+            return [round(c, 6) for c in at]
+
+        self.assertEqual(tip(), [0.05, 1.01, 0.0], "either side: the first")
+        self.assertEqual(tip(right), [-0.05, 1.01, 0.0], "the side with room for all of it")
+        self.assertGreater(tip(right, left)[2], 0.0, "neither side has: aslant, toward the eyes")
 
     def test_with_no_rays_a_first_pose_is_the_plain_one(self):
         box = ((-0.1, 1.0, 0.4), (0.1, 1.2, 0.6))

@@ -360,6 +360,8 @@ class Operation(_OperationInternal):
         host: The application it must run in, by the key its library
             registers, in an instance the tooling owns; ``None`` runs in
             any Python process.
+        note: What a package adds to the summary of a function several share,
+            a sentence of its own after it.
 
     Raises:
         ValueError: The id, effect or target is malformed.
@@ -370,6 +372,7 @@ class Operation(_OperationInternal):
     effect: str = "read"
     title: str = ""
     host: Optional[str] = None
+    note: str = ""
 
     #: Changes nothing: agents run it freely.
     READ = "read"
@@ -482,7 +485,7 @@ class Operation(_OperationInternal):
         return OperationEntry(
             id=self.id,
             title=self.title or summary.rstrip(".") or self.id,
-            summary=summary,
+            summary=f"{summary} {self.note}".strip(),
             effect=self.effect,
             host=self.host,
             target=self.target,

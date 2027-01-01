@@ -11,11 +11,14 @@ This module provides:
 
 import contextlib
 import hashlib
+import importlib.util
 import json
 import os
 import re
+import socket
 import subprocess
 import sys
+import threading
 import unittest
 from pathlib import Path
 
@@ -26,6 +29,7 @@ os.environ.setdefault("OPENCV_IO_ENABLE_OPENEXR", "1")
 # Process-level isolation -- no real browser launch, one throwaway temp root --
 # before the first temp allocation. Import-time, not a fixture; and ALSO in
 # ``run_tests.py``, which discovers with ``unittest`` and never loads this file.
+from pythontk.core_utils.app_launcher import AppLauncher  # noqa: E402
 from pythontk.core_utils.test_sandbox import TestSandbox  # noqa: E402
 
 TestSandbox.activate()
@@ -158,39 +162,123 @@ def gltf_validator():
     raise unittest.SkipTest(reason)
 
 
-_BROWSER_RUNTIME = []
+#: Run by a process of its own, which holds one Edge open until its stdin closes: with the run.
+#: It names each step it is through. Playwright's own limit is off: past its 30 s a slow Edge read
+#: as a missing one, and every live-page test skipped.
+_HOLD_BROWSER = """\
+import sys
+from playwright.sync_api import sync_playwright
+with sync_playwright() as p:
+    print("driver", flush=True)
+    p.chromium.launch(channel="msedge", headless=True, args=sys.argv[1:], timeout=0)
+    print("open", flush=True)
+    sys.stdin.read()
+"""
+#: Seconds it has to open one. The slowest start measured on a machine with no core free took 43.
+BROWSER_OPENS_WITHIN = 180.0
+_BROWSERS = {}
+
+
+def _has_opened(holder):
+    """Whether *holder* opened its Edge; False where it ended without (none is installed).
+
+    Raises:
+        TimeoutError: Neither within :data:`BROWSER_OPENS_WITHIN`; names the step that hung.
+    """
+    said = []
+
+    def listen():
+        for line in holder.stdout:
+            said.append(line.strip())
+            if said[-1] == "open":
+                break
+
+    listener = threading.Thread(target=listen, daemon=True)
+    listener.start()
+    listener.join(BROWSER_OPENS_WITHIN)
+    if listener.is_alive():
+        holder.kill()
+        hung = "Edge" if "driver" in said else "Playwright's driver"
+        raise TimeoutError(
+            f"{hung} did not start within {BROWSER_OPENS_WITHIN:.0f} s, so no live-page test can "
+            "run: look at what else keeps this machine's processor busy."
+        )
+    return "open" in said
+
+
+def _browser_address(args=()):
+    """Where the run's Edge started with *args* answers, started if none is yet; None without one.
+
+    Raises:
+        TimeoutError: It did not open in time (:func:`_has_opened`); said again, without another
+            wait, to every module that asks.
+    """
+    if args not in _BROWSERS:
+        with socket.socket() as free:
+            free.bind(("127.0.0.1", 0))
+            port = free.getsockname()[1]
+        # Software WebGL: with no GPU in a test runner the renderer never initializes and a test
+        # would read as a viewer bug rather than a missing device.
+        flags = ["--enable-unsafe-swiftshader", f"--remote-debugging-port={port}", *args]
+        holder = subprocess.Popen(
+            [sys.executable, "-c", _HOLD_BROWSER, *flags],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            text=True,
+        )
+        AppLauncher.share_cores(holder.pid)
+        try:
+            address = f"http://127.0.0.1:{port}" if _has_opened(holder) else None
+        except TimeoutError as hung:
+            address = hung
+        _BROWSERS[args] = holder, address
+    address = _BROWSERS[args][1]
+    if isinstance(address, TimeoutError):
+        raise address
+    return address
 
 
 def browser_runtime_available():
     """Playwright installed AND an Edge channel it can drive; probed once.
 
     Gates the live-page tests (the preview viewer, the shadow and articulated
-    rig scripts). The probe launches a real browser, so it is memoized: each
-    module once carried its own copy and paid one launch per gate at import.
+    rig scripts). The probe is the browser those tests then use (:func:`live_browser`).
     """
-    if not _BROWSER_RUNTIME:
-        _BROWSER_RUNTIME.append(_probe_browser_runtime())
-    return _BROWSER_RUNTIME[0]
+    return importlib.util.find_spec("playwright") is not None and bool(_browser_address())
 
 
-def _probe_browser_runtime():
-    try:
-        from playwright.sync_api import sync_playwright
-    except ImportError:
-        return False
-    try:
-        with sync_playwright() as p:
-            p.chromium.launch(channel="msedge", headless=True).close()
-        return True
-    except Exception:  # noqa: BLE001 -- no browser is a skip, not a failure
-        return False
+@contextlib.contextmanager
+def live_browser(*args):
+    """The run's Edge, for the pages of one test; *args* are flags it needs beside the usual.
+
+    One is kept for the whole run and ends after it, with nobody waiting: each test opened its
+    own, and on a loaded Windows machine any Chromium takes a minute and more to end, even killed
+    (its processes have exited, but Windows gives their last threads no processor time: they run at
+    background priority on the efficiency cores, behind everything else there).
+    A page is still the test's alone, in a context of its own (cache, storage), which goes as the
+    test leaves. One that ended before the run did is replaced.
+    """
+    from playwright.sync_api import Error as PlaywrightError
+    from playwright.sync_api import sync_playwright
+
+    with sync_playwright() as p:
+        try:
+            browser = p.chromium.connect_over_cdp(_browser_address(args))
+        except PlaywrightError:
+            _BROWSERS.pop(args)[0].stdin.close()
+            browser = p.chromium.connect_over_cdp(_browser_address(args))
+        try:
+            yield browser
+        finally:
+            browser.close()  # the connection and what was opened over it, not Edge
 
 
 def serve_cdn_from_cache(page):
     """Answer *page*'s unpkg.com requests from a cache each run fills once.
 
     The viewer imports three.js and its loaders from unpkg.com, and each
-    live-page test opens a fresh browser, whose empty HTTP cache fetched them
+    live-page test has a context of its own, whose empty HTTP cache fetched them
     for every page: some 2,400 requests a run. One failed response leaves the
     viewer's kernel unrun, so the page never asks for its manifest and the
     test waits out its 180 s (a failed ``GLTFLoader.js`` gives exactly the
@@ -442,3 +530,106 @@ def unit_length_error(image):
 
     rgb = np.asarray(image.convert("RGB"), dtype=np.float64) / 255.0 * 2 - 1
     return float(np.abs(np.linalg.norm(rgb, axis=-1) - 1).max())
+
+
+def pointed(objects, records):
+    """What an export writes of a fixture's *objects*, ``(name, parent index)`` each, that
+    its *records* name: ``{index: id}``, each entry of *records* given its ``<field>_id``.
+    A fixture's own names say which is meant (the exact one, else its leaf, of several the
+    one its ``hierarchy`` follows best), as no reader is let do; an id reads as the
+    object's name, or its path where two share one. An entry that has an id keeps it."""
+    from pythontk import SceneRecords
+    from pythontk.core_utils.engines.scene_export.scene_records import NodeNames
+
+    def line(index):
+        steps = []
+        while index is not None and len(steps) <= len(objects):
+            steps.append(str(objects[index][0]))
+            index = objects[index][1]
+        return steps[::-1]
+
+    names = [name for name, _parent in objects]
+    ids = {}
+
+    def id_of(name, hierarchy):
+        found = NodeNames.resolve(str(name), [str(held) for held in names])[0]
+        if len(found) > 1:
+            found = [max(found, key=lambda index: NodeNames.hierarchy_score(hierarchy or [], line(index)))]
+        for index in found:
+            ids[index] = names[index] if names.count(names[index]) == 1 else "/".join(line(index))
+            return ids[index]
+        return None
+
+    for key, record in records.items():
+        spec = SceneRecords.by_key(key)
+        for entry, field in spec.pointers(record) if spec and spec.names else ():
+            if entry.get(field + "_id"):
+                continue
+            if isinstance(entry[field], list):
+                held = [id_of(name, None) or "" for name in entry[field]]
+            else:
+                held = id_of(entry[field], entry.get("hierarchy"))
+            if held:
+                entry[field + "_id"] = held
+    return ids
+
+
+def point_gltf(gltf):
+    """*gltf* with its records pointing at its nodes, as an export leaves them (:func:`pointed`)."""
+    from pythontk import SceneRecords
+
+    nodes = gltf.get("nodes") or []
+    parents = {child: index for index, node in enumerate(nodes) for child in node.get("children") or ()}
+    objects = [(node.get("name") or "", parents.get(index)) for index, node in enumerate(nodes)]
+
+    def held(block, key):
+        """The record under *key* of *block*, as a dict, and what writes it back."""
+        value = block[key]
+        text = value["value"] if isinstance(value, dict) and set(value) == {"type", "value"} else value
+        record = json.loads(text) if isinstance(text, str) else text
+
+        def put():
+            said = json.dumps(record) if isinstance(text, str) else record
+            block[key] = {**value, "value": said} if text is not value else said
+
+        return record, put
+
+    ids = {}
+    for holder in (gltf, *(node for node in nodes if node.get("name") == "data_export")):
+        extras = holder.get("extras") or {}
+        for block in (extras, (extras.get("fromFBX") or {}).get("userProperties") or {}):
+            for key in [key for key in block if SceneRecords.by_key(key)]:
+                try:
+                    record, put = held(block, key)
+                except ValueError:
+                    continue
+                if isinstance(record, dict):
+                    ids.update(pointed(objects, {key: record}))
+                    put()
+    for index, id in ids.items():
+        nodes[index]["extras"] = {SceneRecords.OBJECT_ID: id, **(nodes[index].get("extras") or {})}
+    return gltf
+
+
+def placed(records):
+    """*records* as a maker states them, each entry saying where its node stands: a
+    fixture's by its own name alone, which no two of its objects share, or by the whole
+    path the fixture names it by."""
+    from pythontk import RecordSpec, SceneRecords
+
+    for key, record in records.items():
+        for entry, field in SceneRecords.by_key(key).pointers(record):
+            named = entry[field]
+            at = [[RecordSpec.place(n.split("|"), "|" not in n)] for n in ([named] if isinstance(named, str) else named)]
+            entry[field + RecordSpec.PATH] = at[0] if isinstance(named, str) else at
+    return records
+
+
+def by_name(records):
+    """*records* of a delivered file (``{key: payload}``) without the ids their entries
+    point by, nor the file's stamp, which are new in every file (``test_record_ids``
+    holds those)."""
+    from pythontk.core_utils.engines.scene_export.scene_records import SceneRecords
+
+    specs = {key: SceneRecords.by_key(key) for key in records if key != SceneRecords.OBJECT_ID}
+    return {key: spec.without_ids(records[key]) if spec else records[key] for key, spec in specs.items()}

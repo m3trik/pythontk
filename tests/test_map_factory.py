@@ -1414,6 +1414,28 @@ class TestMapFactoryImageInputRegressions(unittest.TestCase):
         )
         self.assertIsInstance(result, Image.Image)
 
+    def test_get_converted_map_turns_over_only_what_is_the_inverse(self):
+        """Smoothness and glossiness are one value by two names: a Glossiness file
+        packed as Smoothness (the Map Packer's channel) came out inverted, a glossy
+        surface matte, where the conversion registry copies it."""
+        gray = os.path.join(self.test_dir, "mat_gray.png")
+        ImgUtils.save_image(ImgUtils.create_image("L", (8, 8), 200), gray)
+        for wanted, source, value in (
+            ("Smoothness", "Glossiness", 200),
+            ("Glossiness", "Smoothness", 200),
+            ("Smoothness", "Roughness", 55),
+            ("Glossiness", "Roughness", 55),
+            ("Roughness", "Smoothness", 55),
+            ("Roughness", "Glossiness", 55),
+        ):
+            with self.subTest(wanted=wanted, source=source):
+                converted = MapFactory.get_converted_map(wanted, {source: gray})
+                self.assertEqual(converted.getpixel((0, 0)), value)
+        for wanted, other in (("Smoothness", "Glossiness"), ("Glossiness", "Smoothness")):
+            with self.subTest(wanted=wanted, beside="Roughness"):  # a set with both: roughness's
+                both = {other: ImgUtils.create_image("L", (8, 8), 90), "Roughness": gray}
+                self.assertEqual(MapFactory.get_converted_map(wanted, both).getpixel((0, 0)), 55)
+
     def _in_scratch_cwd(self):
         """Run the rest of the test with the process cwd in a fresh folder;
         returns it. Nothing a converter writes may land there unasked."""

@@ -298,5 +298,50 @@ class DecomposeTest(unittest.TestCase):
         self.assertAlmostEqual(float(np.linalg.norm(q)), 1.0)
 
 
+
+class TurningAxesTest(unittest.TestCase):
+    """Which angles of a keyed rotation turn it: what a writer keys and a rewrite re-keys."""
+
+    def setUp(self):
+        try:
+            import numpy as np
+        except ImportError:
+            self.skipTest("numpy is not installed")
+        self.np = np
+
+    def hinge(self, ys, tilt=0.0):
+        """A turn about Y alone, each read back from single precision after *tilt* (radians)
+        about X before it: what a stood-up root's world gives."""
+        np = self.np
+        rows = []
+        for y in ys:
+            m = np.array(Q.to_matrix(Q.multiply(Q.from_axis_angle(0, math.degrees(tilt)), Q.from_euler("xyz", (0.0, y, 0.0)))))
+            rows.append(Q.matrix_euler("xyz", m.astype("f4").astype(float).tolist()))
+        return np.array(rows)
+
+    def test_one_axis_turning_keys_that_axis_alone(self):
+        self.assertEqual(Q.turning_axes("xyz", self.hinge([0.0, 30.0, 60.0]), 1e-6), [1])
+
+    def test_near_gimbal_lock_the_spread_outer_pair_stands(self):
+        # Single precision near a right angle on the middle axis spreads X and Z far past any
+        # angle's threshold, though holding them both still leaves the turn where it was.
+        rows = self.hinge([0.0, 85.0, 89.95, 89.995, 89.9, 60.0], tilt=4.37e-8)
+        self.assertGreater(float(self.np.ptp(rows[:, 0])), 1e-3)
+        self.assertEqual(Q.turning_axes("xyz", rows, 1e-6), [1])
+
+    def test_a_real_turn_on_another_axis_is_kept_however_small(self):
+        rows = self.hinge([0.0, 30.0, 60.0])
+        rows[:, 2] = [0.0, 0.01, 0.02]  # a hundredth of a degree is 1.7e-4 radians
+        self.assertEqual(Q.turning_axes("xyz", rows, 1e-6), [1, 2])
+
+    def test_every_order_and_no_turn_at_all(self):
+        np = self.np
+        for order in ORDERS:
+            rows = np.zeros((4, 3))
+            rows[:, Q.AXES[order[0]]] = [0.0, 10.0, 20.0, 5.0]
+            self.assertEqual(Q.turning_axes(order, rows, 1e-9), [Q.AXES[order[0]]], order)
+        self.assertEqual(Q.turning_axes("xyz", np.zeros((3, 3)), 1e-9), [])
+
+
 if __name__ == "__main__":
     unittest.main()

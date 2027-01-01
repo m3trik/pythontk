@@ -54,6 +54,7 @@ from typing import Dict, List, Optional, Sequence, Tuple
 
 from pythontk.file_utils.mesh_convert.glb.edit import GlbEdit, GlbTarget
 from pythontk.file_utils.mesh_convert.glb.reader import GlbReader
+from pythontk.math_utils._math_utils import MathUtils
 
 __all__ = ["GlbTangents"]
 
@@ -82,14 +83,6 @@ class _GlbTangentsInternal:
     @staticmethod
     def _dot(a: Vec, b: Vec) -> float:
         return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
-
-    @staticmethod
-    def _cross(a: Vec, b: Vec) -> Vec:
-        return (
-            a[1] * b[2] - a[2] * b[1],
-            a[2] * b[0] - a[0] * b[2],
-            a[0] * b[1] - a[1] * b[0],
-        )
 
     @classmethod
     def _across(cls, normal: Vec, hint: Vec) -> Optional[Vec]:
@@ -233,7 +226,7 @@ class _GlbTangentsInternal:
                     or cls._across(normal, (0.0, 1.0, 0.0))
                     or (1.0, 0.0, 0.0)
                 )
-            vote = cls._dot(cls._cross(normal, direction), up[vertex])
+            vote = cls._dot(MathUtils.cross_product(normal, direction), up[vertex])
             w = shipped[3]
             if vote and math.isfinite(vote):
                 want = 1.0 if vote > 0.0 else -1.0

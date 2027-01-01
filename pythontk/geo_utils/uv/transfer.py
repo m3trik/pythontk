@@ -53,6 +53,7 @@ is what makes islands that were packed SMALLER resample correctly (box
 filter) and gives anti-aliased island edges; ``1`` is point sampling.
 """
 
+import itertools
 import math
 import os
 import re
@@ -87,7 +88,8 @@ class TransferTable:
     ``tri[p]`` is the triangle id covering each texel at sub-sample pass ``p``
     (``-1`` = uncovered); ``uv[p]`` the source UV it maps to, fixed-point
     ``uint16`` over [0, 1]. ``source_ids[i]`` is the caller's source-material
-    id for triangle ``i`` (all zero when the transfer has one source).
+    id for triangle ``i`` (all zero when the transfer has one source), and
+    ``wraps`` what each source shows past its edges (:attr:`UvTransfer.WRAPS`).
     """
 
     size: Tuple[int, int]  # (height, width)
@@ -99,6 +101,7 @@ class TransferTable:
     source_ids: "np.ndarray"
     overlaps: int = 0
     skipped: int = 0
+    wraps: Dict[int, Tuple[str, str]] = field(default_factory=dict)
     _frames: Optional["np.ndarray"] = field(default=None, repr=False)
 
     @property
@@ -137,6 +140,10 @@ class TransferTable:
 class UvTransfer(HelpMixin):
     """Remap textures between two UV layouts of the same triangles (see module doc)."""
 
+    #: What a source shows past its edges, an axis each (U, V): the picture again,
+    #: again turned about at every edge, or its border row held.
+    WRAPS = ("repeat", "mirror", "clamp")
+
     # ------------------------------------------------------------------ build
     @classmethod
     def build(
@@ -147,11 +154,13 @@ class UvTransfer(HelpMixin):
         *,
         supersample: int = 2,
         source_ids=None,
+        wraps: Optional[Dict[int, Tuple[str, str]]] = None,
     ) -> TransferTable:
         """Rasterize *dst_tris* and record, per texel, the source UV it maps to.
 
         Parameters:
-            src_tris: ``(N, 3, 2)`` source-layout triangles (V up, in [0, 1]).
+            src_tris: ``(N, 3, 2)`` source-layout triangles (V up; past [0, 1]
+                they read what *wraps* says).
             dst_tris: ``(N, 3, 2)`` target-layout triangles, same order and
                 corner order as *src_tris*.
             size: Output resolution -- ``int`` (square) or ``(height, width)``.
@@ -160,6 +169,8 @@ class UvTransfer(HelpMixin):
                 islands packed smaller than their source.
             source_ids: Optional ``(N,)`` ints -- which source image triangle
                 ``i`` reads from (see :meth:`transfer`'s ``sources`` mapping).
+            wraps: ``{source id: (along U, along V)}``, each of :attr:`WRAPS`;
+                a source not named is held at its edges, as a cell of an atlas is.
 
         Returns:
             :class:`TransferTable`. ``overlaps`` counts texels a second
@@ -190,6 +201,13 @@ class UvTransfer(HelpMixin):
         px[..., 0] = dst[..., 0] * w
         px[..., 1] = (1.0 - dst[..., 1]) * h
 
+        # Each triangle's turns past the edges; None: every one lies inside them.
+        turns = None
+        if wraps and n and (src.min() < 0.0 or src.max() > 1.0):
+            of = {sid: [cls.WRAPS.index(wrap) for wrap in both] for sid, both in wraps.items()}
+            held = [cls.WRAPS.index("clamp")] * 2
+            turns = np.array([of.get(sid, held) for sid in ids.tolist()], dtype=np.int8)
+
         tri_maps: List[np.ndarray] = []
         uv_maps: List[np.ndarray] = []
         overlaps = 0
@@ -197,7 +215,7 @@ class UvTransfer(HelpMixin):
         for i in range(ss):
             for j in range(ss):
                 off = ((j + 0.5) / ss, (i + 0.5) / ss)  # (x, y) sub-sample offset
-                tri_map, uv_map, ov, sk = cls._rasterize_pass(px, src, h, w, off)
+                tri_map, uv_map, ov, sk = cls._rasterize_pass(px, src, h, w, off, turns)
                 tri_maps.append(tri_map)
                 uv_maps.append(uv_map)
                 overlaps += ov
@@ -212,16 +230,27 @@ class UvTransfer(HelpMixin):
             source_ids=ids,
             overlaps=int(overlaps),
             skipped=int(skipped),
+            wraps=dict(wraps or {}),
         )
 
     @classmethod
-    def _rasterize_pass(cls, px, src, h, w, off):
+    def _turned(cls, at, turn) -> "np.ndarray":
+        """The coordinates *at* as places on the picture, each past an edge brought
+        back as its *turn* (an index into :attr:`WRAPS`) says; held ones are left."""
+        out = (at < 0.0) | (at > 1.0)
+        at = np.where(out & (turn == cls.WRAPS.index("repeat")), at - np.floor(at), at)
+        mirrored = out & (turn == cls.WRAPS.index("mirror"))
+        return np.where(mirrored, 1.0 - np.abs(at % 2.0 - 1.0), at)
+
+    @classmethod
+    def _rasterize_pass(cls, px, src, h, w, off, turns=None):
         """One sub-sample pass: ``(tri int32 HxW, uv uint16 HxWx2, overlaps, skipped)``.
 
         Sample positions are ``(col + off_x, row + off_y)``; a texel is
         claimed when that point lies inside the triangle (edge-inclusive).
         Triangles are batched by bounding-box size so a dense mesh does not
         cost one numpy round-trip per triangle; the few large ones run alone.
+        *turns* is ``(N, 2)``, for :meth:`_turned`.
         """
         tri_map = np.full((h, w), -1, dtype=np.int32)
         uv_map = np.zeros((h, w, 2), dtype=np.uint16)
@@ -262,31 +291,33 @@ class UvTransfer(HelpMixin):
             nonlocal overlaps
             su = l1 * src[ids, 0, 0] + l2 * src[ids, 1, 0] + l3 * src[ids, 2, 0]
             sv = l1 * src[ids, 0, 1] + l2 * src[ids, 1, 1] + l3 * src[ids, 2, 1]
+            if turns is not None:
+                su, sv = cls._turned(su, turns[ids, 0]), cls._turned(sv, turns[ids, 1])
             # Overlap = one texel claimed by two triangles whose SOURCE UVs
             # disagree. Two triangles sharing an edge both claim the samples
             # on it (edge-inclusive test) but map them to the same source UV
             # -- continuity across the edge -- so that is not an overlap;
-            # two islands stacked in the target are.
+            # two islands stacked in the target are. Rounding can bring one side
+            # of an edge on a repeating picture's border back at its other end.
             tol = 1e-3
+
+            def apart(a, b):
+                off_by = np.abs(a - b)
+                return (off_by > tol) & (np.abs(off_by - 1.0) > tol)
+
             prior = tri_map[rows, cols]
             had = prior >= 0
             if had.any():
                 pu = uv_map[rows[had], cols[had], 0].astype(np.float64) / 65535.0
                 pv = uv_map[rows[had], cols[had], 1].astype(np.float64) / 65535.0
-                overlaps += int(
-                    ((np.abs(pu - su[had]) > tol) | (np.abs(pv - sv[had]) > tol)).sum()
-                )
+                overlaps += int((apart(pu, su[had]) | apart(pv, sv[had])).sum())
             # Within the batch `prior` cannot see a sibling's write.
             lin = rows * w + cols
             order = np.argsort(lin, kind="stable")
             same = lin[order][1:] == lin[order][:-1]
             if same.any():
                 a, b = order[1:][same], order[:-1][same]
-                overlaps += int(
-                    (
-                        (np.abs(su[a] - su[b]) > tol) | (np.abs(sv[a] - sv[b]) > tol)
-                    ).sum()
-                )
+                overlaps += int((apart(su[a], su[b]) | apart(sv[a], sv[b])).sum())
             tri_map[rows, cols] = ids
             uv_map[rows, cols, 0] = np.clip(np.rint(su * 65535.0), 0, 65535)
             uv_map[rows, cols, 1] = np.clip(np.rint(sv * 65535.0), 0, 65535)
@@ -763,54 +794,6 @@ class UvTransfer(HelpMixin):
             )
         return merged
 
-    #: Two generic projections of a normalized position into the unit square,
-    #: with independent null directions, so no single pair of distinct surface
-    #: points can collapse onto one key under both. Non-negative weights summing
-    #: below 1 per column keep every key inside ``[0, 1]``.
-    _OVERLAP_KEYS = (
-        ((0.61, 0.13), (0.27, 0.52), (0.11, 0.34)),
-        ((0.19, 0.48), (0.07, 0.29), (0.71, 0.21)),
-    )
-
-    @classmethod
-    def layout_overlaps(cls, uv_tris, points, size: int = 256) -> Tuple[int, int]:
-        """``(overlapping texels, covered texels)`` of a layout -- whether it bakes.
-
-        A lightmap gives every surface point its own texels, so a layout is
-        bakeable only when no texel holds two different points: stacked or
-        mirrored islands that suit a texture each read the other's light. The
-        layout is rasterized with each corner's normalized surface POSITION as
-        its key (:meth:`build`, which counts a texel two triangles claim with
-        different keys): triangles sharing an edge agree along it and never
-        count, distinct points do. Two projections, any overlap either sees.
-
-        Parameters:
-            uv_tris: ``(N, 3, 2)`` the layout's triangles (V up).
-            points: ``(N, 3, 3)`` the same triangles' surface positions, same
-                corner order.
-            size: Probe resolution -- an overlap smaller than a texel here is
-                below what a lightmap of that size can show.
-
-        Returns:
-            ``(overlaps, covered)`` in sample texels; judge one against the other.
-        """
-        cls._require_numpy()
-        uv = np.asarray(uv_tris, dtype=np.float64).reshape(-1, 3, 2)
-        pts = np.asarray(points, dtype=np.float64).reshape(-1, 3, 3)
-        if len(pts) != len(uv):
-            raise ValueError(f"{len(uv)} UV triangles but {len(pts)} point triangles")
-        if not len(uv):
-            return 0, 0
-        flat = pts.reshape(-1, 3)
-        span = float(np.ptp(flat, axis=0).max()) or 1.0
-        unit = (pts - flat.min(axis=0)) / span
-        worst, covered = 0, 0
-        for weights in cls._OVERLAP_KEYS:
-            table = cls.build(unit @ np.asarray(weights), uv, size, supersample=1)
-            worst = max(worst, table.overlaps)
-            covered = int(sum((t >= 0).sum() for t in table.tri))
-        return worst, covered
-
     @staticmethod
     def output_labels(
         labels: Sequence[str],
@@ -870,6 +853,115 @@ class UvTransfer(HelpMixin):
         }
 
     @classmethod
+    def output_names(
+        cls,
+        jobs: Dict[str, Dict[str, Any]],
+        stem: str = "",
+        *,
+        output_dir: str,
+        name_format: str = "{material}_{channel}",
+        prefix: str = "",
+        suffix: str = "",
+        sources: Sequence[Dict[str, Any]] = (),
+        holders: Optional[Callable[[str, str], Sequence[Tuple[str, bool]]]] = None,
+        writable: Optional[Callable[[str], bool]] = None,
+        spell: Optional[Callable[[str], str]] = None,
+        warn: Optional[Callable[[str], None]] = None,
+    ) -> Tuple[Dict[str, str], set]:
+        """``({label: output name}, the materials those names replace)`` for *jobs*.
+
+        Decided before anything is written: an output's name is its maps' stem
+        AND its material's core. A layout is named *stem* (``<stem>_<label>``
+        when there are several), else after its label -- or, where that name
+        is held, the first free ``<name>_1``, ``<name>_2``, ... It is held
+        while another output of this run took it, while a material holding it
+        may not be replaced, or while a file it would write is a map a material
+        this run keeps reads (a source's own maps, with the output folder set
+        to theirs) or is there and not *writable*. ``|chairA|seat_GEO`` then
+        ``|chairB|seat_GEO`` under one name -- the panel's blank Output Name
+        derives ``seat`` for both -- deleted chairA's material and wrote its
+        maps over chairA's.
+
+        An output that re-uses its target's material (its job's ``in_place``)
+        names only maps, so no material holds its name.
+
+        Parameters:
+            jobs: The run's outputs, by label (:meth:`layout_jobs`).
+            output_dir / name_format: As :meth:`transfer_materials` takes them.
+            prefix / suffix: What the assigned material's name takes.
+            sources: The run's source materials (:meth:`transfer_materials`'s
+                ``sources``), whose maps it reads.
+            holders: ``(name, its material's name)`` -> the scene's materials
+                that hold it, each with whether this output may replace it.
+            writable: Whether the file at a path may be written over; any may
+                by default.
+            spell: How the host writes a material's name; as it is by default.
+            warn: Told of each output named beside the name it asked for.
+        """
+
+        def writes(name: str) -> set:
+            return {
+                cls._path_key(os.path.join(output_dir, f"{file_stem}.png"))
+                for token in cls.CHANNEL_TOKENS.values()
+                for file_stem in [name_format.format(material=name, channel=token)]
+            }
+
+        spell = spell or str
+        # A format that never names the material writes the same files under
+        # any name, so renaming cannot steer it (the engine's avoid= still does).
+        steerable = writes("a") != writes("b")
+        names: Dict[str, str] = {}
+        replaced: set = set()
+        taken: set = set()
+        for label, job in jobs.items():
+            own = spell(label)
+            if stem:
+                base = stem if len(jobs) == 1 else f"{stem}_{own}"
+            else:
+                # A re-run's label is the result the last run assigned
+                # (`wood_TRANSFER`): named by what that was derived from, so
+                # the material, its stamp and its maps stay `wood`.
+                base = StrUtils.strip_known_affix(
+                    own, prefix=prefix, suffix=suffix
+                ).strip("_")
+            name = base = spell(base or own)
+            for n in itertools.count(1):
+                held = (
+                    list(holders(name, StrUtils.apply_affix(name, prefix=prefix, suffix=suffix)))
+                    if holders and not job.get("in_place")
+                    else []
+                )
+                holding = {material for material, _free in held}
+                files = writes(name) if steerable else set()
+                read = {
+                    cls._path_key(path)
+                    for spec in sources
+                    if spec["name"] not in holding
+                    for path in spec["maps"].values()
+                }
+                if (
+                    name.lower() not in taken
+                    and all(free for _material, free in held)
+                    and files.isdisjoint(read)
+                    and not (
+                        writable
+                        and any(os.path.isfile(path) and not writable(path) for path in files)
+                    )
+                ):
+                    break
+                name = f"{base}_{n}"
+            if name != base and warn:
+                warn(
+                    f"{base} is held outside this run -- a material another "
+                    "object or this run's source wears, or a map one reads: "
+                    f"named {name}."
+                )
+            taken.add(name.lower())
+            names[label] = name
+            replaced |= holding
+        return names, replaced
+
+    @classmethod
     def transfer_materials(
         cls,
         jobs: Dict[str, Dict[str, Any]],
@@ -902,7 +994,9 @@ class UvTransfer(HelpMixin):
                 ``"scales": {channel: factor}`` -- multiplied into that
                 source's texels as they load, for a map stored on a different
                 scale from the one this channel's output is read on (a
-                host-side gain the output's wiring will not reapply).
+                host-side gain the output's wiring will not reapply), and an
+                optional ``"wrap": (along U, along V)``: what its maps show past
+                their edges (:attr:`WRAPS`), the picture again unless told.
                 An optional ``"paths": {channel: [path, ...]}`` (or one path)
                 rewrites existing maps IN PLACE: that channel's image goes to
                 every listed file, in the format its extension names
@@ -911,6 +1005,9 @@ class UvTransfer(HelpMixin):
                 (:meth:`in_place_paths`; *avoid* does not apply to them); no
                 other output of the run is named onto one, and one file named
                 by two channels or jobs raises before anything is written.
+                An optional ``"base": {channel: path}`` is the picture painted
+                over: it shows where a source's map is not on disk, and past
+                *padding* where no triangle lies.
             output_dir: Folder the PNGs are written into (created).
             channels: Channels to transfer; default = every channel any
                 contributing source has a MAP for (constants alone do not
@@ -1010,8 +1107,9 @@ class UvTransfer(HelpMixin):
                 f"{len(dst_tris)} triangles from {len(used)} source "
                 f"material(s) -> {res}px"
             )
+            wraps = {sid: sources[sid].get("wrap") or ("repeat", "repeat") for sid in used}
             table = cls.build(
-                src_tris, dst_tris, res, supersample=supersample, source_ids=ids
+                src_tris, dst_tris, res, supersample=supersample, source_ids=ids, wraps=wraps
             )
             if table.overlaps:
                 say_layout(
@@ -1027,6 +1125,7 @@ class UvTransfer(HelpMixin):
                 # of a PNG decode.
                 loaded: Dict[int, Tuple[np.ndarray, float]] = {}
                 missing: List[str] = []
+                absent: List[int] = []
                 for sid in used:
                     path = sources[sid].get("maps", {}).get(channel)
                     if path and os.path.isfile(path):
@@ -1037,13 +1136,17 @@ class UvTransfer(HelpMixin):
                             loaded[sid] = (np.clip(arr * scale, 0.0, vmax), vmax)
                     elif path:
                         missing.append(os.path.basename(path))
+                        absent.append(sid)
+                base = cls._base(job, channel, table.size) if absent or padding >= 0 else None
                 if missing:
                     # A material that names a map the disk does not hold (a
                     # renamed file) is said, never dropped quietly.
                     say_layout(
                         f"WARNING {channel}: {', '.join(missing)} not on disk -- "
                         + (
-                            "those sources take their material's constant."
+                            "what they gave is left as it was painted."
+                            if loaded and base
+                            else "those sources take their material's constant."
                             if loaded
                             else "the channel is skipped."
                         )
@@ -1059,7 +1162,7 @@ class UvTransfer(HelpMixin):
                         override=normal_convention,
                         say=say_layout,
                     )
-                value_max = max(v for _, v in loaded.values())
+                value_max = max(v for _, v in [*loaded.values(), *([base] if base else [])])
                 sources_for: Dict[int, Any] = {}
                 masks_for: Dict[int, Any] = {}
                 for sid in used:
@@ -1071,17 +1174,11 @@ class UvTransfer(HelpMixin):
                         if source_mask_from_uvs:
                             key = (sid, arr.shape[0], arr.shape[1])
                             if key not in mask_cache:
-                                from pythontk.img_utils._img_utils import ImgUtils
-
-                                mask_cache[key] = (
-                                    ImgUtils.rasterize_uv_triangles(
-                                        src_tris[ids == sid],
-                                        size=arr.shape[:2],  # the map's own: a label's is wide
-                                        supersample=1,
-                                    )
-                                    > 0
+                                mask_cache[key] = cls._read_texels(
+                                    src_tris[ids == sid], arr.shape[:2], wraps[sid]
                                 )
-                            masks_for[sid] = mask_cache[key]
+                            if mask_cache[key] is not None:
+                                masks_for[sid] = mask_cache[key]
                         continue
                     const = sources[sid].get("constants", {}).get(channel)
                     if const is None:
@@ -1111,6 +1208,25 @@ class UvTransfer(HelpMixin):
                         source_masks=masks_for or None,
                         value_max=value_max,
                     )
+                if base:
+                    under = base[0] / base[1] * value_max
+                    if channel in cls.NORMAL_CHANNELS:
+                        if cls.normal_convention(job["base"][channel]) != conv:
+                            under[..., 1] = value_max - under[..., 1]
+                    both = cls._normalize_sources({0: under, 1: img}, table, value_max)[0]
+                    under, img = both[0], np.array(both[1])
+                    # A texel shared with a source that is gone is that one's.
+                    gone = [(tri >= 0) & np.isin(ids[tri], absent) for tri in table.tri]
+                    theirs = np.any(gone, axis=0)
+                    img[theirs] = under[theirs]
+                    if padding < 0:
+                        cov = np.where(theirs, 1.0, cov)
+                    else:
+                        cov = np.where(theirs, 0.0, cov)
+                        near = cls.pad((cov > 0).astype(np.float32)[..., None], cov, padding) > 0
+                        near[theirs] = False
+                        img = np.where(near, cls.pad(img, cov, padding), under)
+                        cov = np.ones_like(cov)
                 img = cls.pad(img, cov, padding)
                 rewrite = in_place[t_mat].get(channel) or []
                 for path in rewrite:
@@ -1131,6 +1247,38 @@ class UvTransfer(HelpMixin):
                 say(f"  {channel}: {path}")
             results[t_mat] = written
         return results
+
+    @classmethod
+    def _base(
+        cls, job: Dict[str, Any], channel: str, size: Tuple[int, int]
+    ) -> Optional[Tuple["np.ndarray", float]]:
+        """The picture *job* paints *channel* over, at *size*, with its value max;
+        ``None`` where it names none, or one that is not on disk."""
+        path = (job.get("base") or {}).get(channel)
+        if not path or not os.path.isfile(path):
+            return None
+        image, most = cls.load_map(path)
+        if image.shape[:2] != tuple(size):
+            v, u = ((np.arange(n, dtype=np.float32) + 0.5) / n for n in size)
+            image = cls._sample_dense(image, *np.meshgrid(u, 1.0 - v), True)
+        return np.array(image), most
+
+    @staticmethod
+    def _read_texels(tris, size: Tuple[int, int], wrap) -> Optional["np.ndarray"]:
+        """Which texels of a source of *size* (its own: a label's is wide) its
+        triangles read, or ``None`` where that is not worth telling: an island
+        past the edge of a picture that is mirrored, or many tiles long."""
+        from pythontk.img_utils._img_utils import ImgUtils
+
+        inside = tris.min() >= 0.0 and tris.max() <= 1.0
+        if inside or set(wrap) == {"clamp"}:
+            return ImgUtils.rasterize_uv_triangles(tris, size=size, supersample=1) > 0
+        if set(wrap) != {"repeat"}:
+            return None
+        try:
+            return ImgUtils.uv_region_mask(tris, size, padding=0)
+        except ValueError:
+            return None
 
     @staticmethod
     def _path_key(path: str) -> str:
@@ -1380,34 +1528,26 @@ class UvTransfer(HelpMixin):
         return None
 
     # ------------------------------------------------------------- lightmaps
-    #: Corner drift (UV units) under which two parameterizations are one
-    #: layout. A 64k map's texel is 1.5e-5, so this is below a texel at any
-    #: lightmap size and far above the float32 noise of re-reading a set.
-    LAYOUT_TOLERANCE: float = 1e-5
-
-    @classmethod
-    def layouts_match(
-        cls, src_tris, dst_tris, tolerance: Optional[float] = None
-    ) -> bool:
+    @staticmethod
+    def layouts_match(src_tris, dst_tris, tolerance: Optional[float] = None) -> bool:
         """True when two parameterizations of the same triangles are one layout.
 
         What decides whether a lightmap has to be resampled at all: a target
         whose lightmap UVs ARE the source's reads the source's map (and its
         atlas rect) as it stands, so it is rebound rather than re-encoded --
-        exact, and an atlas stays shared.
+        exact, and an atlas stays shared. Asked of
+        :meth:`~pythontk.geo_utils.uv.check.UvCheck.compare`, corner for corner.
+        A triangle that only one of them maps (NaN in the other) makes them two.
 
         Parameters:
             src_tris / dst_tris: ``(N, 3, 2)`` triangles, corner for corner.
             tolerance: Largest corner drift that still counts as the same;
-                default :attr:`LAYOUT_TOLERANCE`.
+                default ``UvCheck.TOLERANCE``.
         """
-        cls._require_numpy()
-        a = np.asarray(src_tris, dtype=np.float64)
-        b = np.asarray(dst_tris, dtype=np.float64)
-        if a.shape != b.shape:
-            return False
-        tol = cls.LAYOUT_TOLERANCE if tolerance is None else float(tolerance)
-        return not a.size or float(np.abs(a - b).max()) <= tol
+        from pythontk.geo_utils.uv.check import UvCheck
+
+        change = UvCheck(src_tris).compare(UvCheck(dst_tris), tolerance)
+        return change.ok and not change.new
 
     @classmethod
     def remap_lightmap(
@@ -2144,22 +2284,29 @@ class UvTransfer(HelpMixin):
                     f"has no entry for it (have {sorted(src_by_id)})"
                 )
             if isinstance(value, np.ndarray) and value.ndim >= 2:
-                s = cls._sample_dense(value, u, v, bilinear)
+                wrap = table.wraps.get(int(sid), ("clamp", "clamp"))
+                s = cls._sample_dense(value, u, v, bilinear, wrap)
             else:  # constant: (1, 1, C) broadcasts like an image
                 s = np.asarray(value, dtype=np.float32).reshape(1, 1, -1)
             out = np.where(sel[..., None], s, out)
         return out, covered
 
     @staticmethod
-    def _sample_dense(image, u, v, bilinear: bool) -> "np.ndarray":
-        """Sample ``HxWxC`` *image* at dense ``(h, w)`` UV grids (V up)."""
+    def _sample_dense(image, u, v, bilinear: bool, wrap=("clamp", "clamp")) -> "np.ndarray":
+        """Sample ``HxWxC`` *image* at dense ``(h, w)`` UV grids (V up, in 0-1).
+        A texel past an edge is the opposite one where *wrap* repeats, else the
+        border's own (a mirrored picture's as well)."""
         ih, iw, c = image.shape
         flat = image.reshape(-1, c)
+
+        def texel(i, n, how):
+            return i % n if how == "repeat" else np.clip(i, 0, n - 1)
+
         x = u * np.float32(iw) - np.float32(0.5)
         y = (np.float32(1.0) - v) * np.float32(ih) - np.float32(0.5)
         if not bilinear:
-            xi = np.clip(np.rint(x).astype(np.int32), 0, iw - 1)
-            yi = np.clip(np.rint(y).astype(np.int32), 0, ih - 1)
+            xi = texel(np.rint(x).astype(np.int32), iw, wrap[0])
+            yi = texel(np.rint(y).astype(np.int32), ih, wrap[1])
             return flat[yi * iw + xi]
         x0 = np.floor(x)
         y0 = np.floor(y)
@@ -2167,12 +2314,8 @@ class UvTransfer(HelpMixin):
         fy = (y - y0)[..., None]
         x0 = x0.astype(np.int32)
         y0 = y0.astype(np.int32)
-        x1 = np.clip(x0 + 1, 0, iw - 1)
-        y1 = np.clip(y0 + 1, 0, ih - 1)
-        np.clip(x0, 0, iw - 1, out=x0)
-        np.clip(y0, 0, ih - 1, out=y0)
-        r0 = y0 * iw
-        r1 = y1 * iw
+        x0, x1 = texel(x0, iw, wrap[0]), texel(x0 + 1, iw, wrap[0])
+        r0, r1 = texel(y0, ih, wrap[1]) * iw, texel(y0 + 1, ih, wrap[1]) * iw
         top = flat[r0 + x0] * (1.0 - fx) + flat[r0 + x1] * fx
         bot = flat[r1 + x0] * (1.0 - fx) + flat[r1 + x1] * fx
         return top * (1.0 - fy) + bot * fy

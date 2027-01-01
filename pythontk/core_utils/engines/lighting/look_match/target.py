@@ -798,9 +798,8 @@ class LookTarget:
         Raises:
             ValueError: two of the regions overlap.
         """
-        background = frame or self.reference
-        with Image.open(background) as img:
-            under = img.convert("RGB")
+        shown = np.nan_to_num(self.display_at(frame or self.reference), nan=0)
+        under = Image.fromarray((shown * 255 + 0.5).astype(np.uint8))
         size = under.size
         stem = layer or f"{side}_markers"
         name = f"{stem}.png"
@@ -848,49 +847,96 @@ class LookTarget:
         for region in areas:
             region.shapes[side] = {"mask": name, "color": palette[region.name]}
             region._masks.clear()
-        self._cache = {  # the reference's own entries are keyed by size (or None)
-            k: v
-            for k, v in self._cache.items()
-            if not (isinstance(k, tuple) and k and k[0] == "painted")
-        }
+        self._cache = {k: v for k, v in self._cache.items() if k[0] != "painted"}
         return palette
 
     def reference_size(self) -> Tuple[int, int]:
-        with Image.open(self.reference) as img:
-            return img.size
+        """The reference's own ``(width, height)``.
+
+        Raises:
+            OSError: it cannot be read.
+        """
+        size = ImgUtils.get_image_size(self.reference)
+        if size is None:  # its header does not say, or there is no such file
+            rows, columns = ImgUtils.read_values(self.reference).shape[:2]
+            size = (columns, rows)
+        return size
 
     def reference_display(self, size: Optional[Tuple[int, int]] = None) -> "np.ndarray":
         """The reference as sRGB-encoded 0..1 float32, area-averaged in linear display light.
 
         Averaging encoded values would darken every edge between light and dark;
         averaging the light it shows is what an eye at a distance sees.
+        A reference saved again is read again.
         """
-        key = tuple(size) if size else None
+        saved = os.stat(self.reference)
+        file = ("reference", saved.st_mtime_ns, saved.st_size)
+        key = (file, tuple(size) if size else None)
         if key not in self._cache:
-            self._cache[key] = self.display_at(self.reference, size)
+            shown = self.display_at(self.reference, size)
+            self._cache = {
+                **{
+                    k: v
+                    for k, v in self._cache.items()
+                    if k[0] == file or not isinstance(k[0], tuple)  # not of an older save
+                },
+                key: shown,
+            }
         return self._cache[key]
 
     @staticmethod
     def display_at(
-        image: Union[str, "np.ndarray"], size: Optional[Tuple[int, int]] = None
+        image: Union[str, "os.PathLike[str]", "np.ndarray"],
+        size: Optional[Tuple[int, int]] = None,
+        one_shape: bool = False,
+        linear: Optional[bool] = None,
     ) -> "np.ndarray":
-        """A display image (a file, or an sRGB array: uint8, or float 0..1) as
-        sRGB-encoded 0..1 float32 at *size*, area-averaged in linear display light."""
-        if isinstance(image, str):
-            with Image.open(image) as img:
-                rgb = np.asarray(img.convert("RGB"), np.float32) / 255.0
-        else:
-            rgb = np.asarray(image)
-            rgb = (
-                rgb.astype(np.float32) / 255.0
-                if rgb.dtype == np.uint8
-                else rgb.astype(np.float32)
-            )[..., :3]
-        if size and tuple(size) != (rgb.shape[1], rgb.shape[0]):
-            rgb = ImgUtils.linear_to_srgb(
-                ImgUtils.resample_area(ImgUtils.srgb_to_linear(rgb), size)
-            )
-        return np.asarray(rgb, np.float32)
+        """Any image as a frame: sRGB-encoded 0..1 float32 ``(rows, columns, 3)``
+        at *size*, area-averaged in linear display light. A pixel that is no
+        finite number is NaN, and what it is averaged into.
+
+        Parameters:
+            image: A file, or an array of screen values, of any depth
+                (``ImgUtils.read_values``); an EXR or HDR file's light is shown
+                with white at 1. A gray one is repeated, an alpha dropped.
+            size: ``(width, height)`` (default: its own).
+            one_shape: Refuse an image of another shape than *size*, as a frame
+                of ours must be: squashed to fit, every region would read the
+                wrong place. A reference's regions are placed on it by its own
+                shape, so it may differ.
+            linear: Its values are light, or a screen's (``ImgUtils.holds_light``
+                says which where this does not).
+
+        Raises:
+            ValueError: *one_shape*, and it is of another; or floats past 1, and
+                nobody says what they are.
+        """
+        values = ImgUtils.read_values(image)
+        light = ImgUtils.holds_light(image, values, linear)
+        rgb = values[..., :3] if values.shape[2] >= 3 else values[..., :1].repeat(3, axis=2)
+        if not np.isfinite(rgb.sum()):
+            rgb = np.where(np.isfinite(rgb), rgb, np.nan)  # an infinite one would be shown as white
+        own = (rgb.shape[1], rgb.shape[0])
+        if size and tuple(size) != own:
+            if one_shape and not ImgUtils.same_shape(own, size):
+                raise ValueError(
+                    f"The frame is {own[0]} x {own[1]}, another shape than {size[0]} x {size[1]}: "
+                    "every region would read the wrong place."
+                )
+            rgb = ImgUtils.resample_area(rgb if light else ImgUtils.srgb_to_linear(rgb), size)
+            light = True
+        return np.asarray(ImgUtils.linear_to_srgb(rgb) if light else np.clip(rgb, 0, 1), np.float32)
+
+    def one_geometry(self, size: Tuple[int, int]) -> bool:
+        """Whether the reference shows what our frames of *size* show, each thing
+        at the same place, as this target states it: it is of their shape, and no
+        region drawn on both lies elsewhere on it. Only then is it held against
+        one pixel by pixel (``ptk.ImageCheck``)."""
+        return ImgUtils.same_shape(self.reference_size(), size) and all(
+            r.shapes["ours"] == r.shapes["ref"] and r.exclude["ours"] == r.exclude["ref"]
+            for r in self.regions
+            if "objects" not in r.shapes["ours"]  # found by name in our render: it says nothing of where
+        )
 
     # ------------------------------------------------------------------ io
     def to_dict(self, base: Optional[str] = None) -> Dict[str, Any]:

@@ -15,7 +15,6 @@ independent.
 
 import logging
 import os
-import shutil
 from typing import List, Optional, Sequence
 
 # OpenEXR is already enabled: the package root sets OPENCV_IO_ENABLE_OPENEXR
@@ -32,6 +31,7 @@ except ImportError:
 
 # From this package:
 from pythontk.img_utils._img_utils import ImgUtils
+from pythontk.img_utils._output_dirs import _OutputDirs
 
 logger = logging.getLogger(__name__)
 
@@ -122,6 +122,8 @@ class ExposureEqualizer:
         a re-run after tighter curation leaves previously-equalized,
         since-culled frames mixed into the set a downstream ``add_images``
         ingests — quality then degrades run over run with no code change.
+        One that is a source, or holds one, is written over instead; an output
+        directory that is another source raises ``ValueError``.
         Check :attr:`last_fallback_count` after a run: nonzero means that
         many frames were written without EXIF (cv2 fallback or EXIF read
         failure — see :meth:`_save_image`).
@@ -131,6 +133,7 @@ class ExposureEqualizer:
             return []
         if not source_dirs:
             return []
+        out_dirs = _OutputDirs.of(source_dirs, output_root, suffix)
         self.last_fallback_count = 0
         self._exif_loss_warned = False
         self._cv2_fallback_warned = False
@@ -154,25 +157,9 @@ class ExposureEqualizer:
             f"mode={'per-image' if per_image else 'per-capture'}"
         )
 
-        out_dirs: List[str] = []
-        stems = ImgUtils.unique_dir_stems(source_dirs)
-        for src, stem in zip(source_dirs, stems):
-            out_dir = os.path.join(output_root, stem + suffix)
-            if overwrite_output and os.path.isdir(out_dir):
-                # Purge stale survivors from any previous run over a
-                # different (e.g. more tightly curated) input set — unless
-                # the output resolves onto the source dir itself (e.g.
-                # output_root=parent + suffix=""), where the purge would
-                # delete the capture before it is ever read.
-                if os.path.normcase(os.path.normpath(out_dir)) == os.path.normcase(
-                    os.path.normpath(src)
-                ):
-                    logger.warning(
-                        f"Output dir resolves onto the source dir ({out_dir}); "
-                        f"skipping purge and overwriting in place."
-                    )
-                else:
-                    shutil.rmtree(out_dir, ignore_errors=True)
+        for src, out_dir in zip(source_dirs, out_dirs):
+            if overwrite_output:
+                _OutputDirs.clear(out_dir, source_dirs)
             os.makedirs(out_dir, exist_ok=True)
             src_stats = None
             if not per_image:
@@ -189,7 +176,6 @@ class ExposureEqualizer:
                 preserve_exif,
                 src_stats=src_stats,
             )
-            out_dirs.append(out_dir)
             logger.info(f"Equalized {count} images from {src} → {out_dir}")
         if self.last_fallback_count:
             logger.error(

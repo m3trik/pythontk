@@ -410,6 +410,59 @@ class TestCompareDeviation(_TempDirTestCase):
 
 
 @unittest.skipUnless(_HAVE, "pymeshlab not installed")
+class TestFit(_TempDirTestCase):
+    """One mesh laid in another's place: one scale, the boxes' centers together."""
+
+    def _box(self, name, size, center=(0.0, 0.0, 0.0)):
+        import numpy as np
+
+        ms = MeshOps.resolve().MeshSet()
+        ms.create_cube(size=1.0)
+        middle = ms.current_mesh().bounding_box().center()
+        turn = np.diag([*size, 1.0])
+        turn[:3, 3] = np.subtract(center, np.multiply(middle, size))
+        ms.set_matrix(transformmatrix=turn)
+        path = os.path.join(self.out_dir, name)
+        ms.save_current_mesh(path)
+        return path
+
+    def _bounds(self, path):
+        with MeshOps.session(path) as s:
+            box = s.mesh_set.current_mesh().bounding_box()
+            return box.min(), box.max()
+
+    def test_a_copy_of_another_size_and_place_lands_on_the_reference(self):
+        import numpy as np
+
+        reference = self._box("rough.obj", (72.0, 93.0, 37.0), (5.0, 46.5, -2.0))
+        made = self._box("made.obj", (0.72, 0.93, 0.37), (0.1, 0.0, 0.2))
+        out = os.path.join(self.out_dir, "fitted.obj")
+        fit = MeshOps.fit(made, reference, out)
+        self.assertEqual(fit["path"], os.path.abspath(out))
+        self.assertAlmostEqual(fit["scale"], 100.0, places=2)
+        np.testing.assert_allclose(self._bounds(out), self._bounds(reference), atol=1e-2)
+        self.assertLess(MeshOps.compare(out, reference)["hausdorff_peak_pct"], 0.01)
+
+    def test_the_shape_is_never_stretched(self):
+        import numpy as np
+
+        reference = self._box("rough.obj", (10.0, 10.0, 10.0))
+        out = MeshOps.fit(self._box("made.obj", (1.0, 1.0, 2.0)), reference, os.path.join(self.out_dir, "fitted.obj"))["path"]
+        low, high = self._bounds(out)
+        size = high - low
+        np.testing.assert_allclose(size / size[0], (1.0, 1.0, 2.0), rtol=1e-4)
+
+    def test_a_mesh_with_no_size_is_refused(self):
+        point = os.path.join(self.out_dir, "point.obj")
+        with open(point, "w", encoding="utf-8") as f:
+            f.write("v 1 1 1\nv 1 1 1\nv 1 1 1\nf 1 2 3\n")
+        out = os.path.join(self.out_dir, "fitted.obj")
+        with self.assertRaisesRegex(ValueError, "no size"):
+            MeshOps.fit(point, self._sphere(), out)
+        self.assertFalse(os.path.exists(out))
+
+
+@unittest.skipUnless(_HAVE, "pymeshlab not installed")
 class TestLods(_TempDirTestCase):
     """``MeshOps.lods``: a LOD chain of any mesh file, headless (2026-11-10).
 
@@ -439,6 +492,35 @@ class TestLods(_TempDirTestCase):
         for level, budget in zip(chain[1:], (0.002, 0.02)):
             self.assertLessEqual(level["peak"], budget, level)
         self.assertLess(chain[2]["triangles"], chain[1]["triangles"])
+
+    def test_a_budget_holds_everywhere_not_only_at_the_samples(self):
+        import pymeshlab
+
+        from pythontk import ShapeCheck
+
+        def read(path):
+            ms = pymeshlab.MeshSet()
+            ms.load_new_mesh(path)
+            return ms.current_mesh().vertex_matrix(), ms.current_mesh().face_matrix()
+
+        src = self._sphere(subdiv=4)
+        chain = MeshOps.lods(src, budgets=[0.01, 0.05], output_dir=self.out_dir, sample_num=20)
+        self.assertEqual(len(chain), 3)
+        check = ShapeCheck(*read(chain[0]["path"]))
+        for level, budget in zip(chain[1:], (0.01, 0.05)):
+            strays = check.stray(*read(level["path"]), precision=0.01) * check.size / 100
+            self.assertLessEqual(strays, budget * 1.002, level)
+
+    def test_a_mesh_too_dense_to_settle_closely_still_gets_its_levels(self):
+        """A scan at a tight budget: the exact measurement gives up, and no level was made."""
+        from unittest import mock
+
+        from pythontk import ShapeCheck
+
+        with mock.patch.object(ShapeCheck, "_MOST", 20000):  # as far as it looks before it gives up
+            chain = MeshOps.lods(self._sphere(subdiv=4), budgets=[0.01], output_dir=self.out_dir)
+        self.assertEqual(len(chain), 2)
+        self.assertLess(chain[1]["triangles"], chain[0]["triangles"] / 2)
 
     def test_a_budget_is_found_by_the_search_every_reducer_shares(self):
         """``MeshReduction.lightest``: one search for the lightest mesh within
@@ -584,6 +666,77 @@ class TestTextured(_TempDirTestCase):
             MeshOps.decimate(src, os.path.join(self.out_dir, "low.ply"), target_faces=600)
         self.assertIn("could not read a texture", "\n".join(logged.output))
         self.assertFalse(os.path.exists(os.path.join(self.out_dir, MeshOps._UNREAD_TEXTURE)))
+
+    def _glb(self, pictures=1):
+        """A square a picture in one GLB, each picture inside the file and named by nothing."""
+        import io
+        import json
+        import struct
+
+        import numpy as np
+        from PIL import Image
+
+        blob, views, accessors = b"", [], []
+
+        def held(data, **accessor):
+            nonlocal blob
+            views.append({"buffer": 0, "byteOffset": len(blob), "byteLength": len(data)})
+            blob += data + b"\0" * (-len(data) % 4)
+            if accessor:
+                accessors.append({"bufferView": len(views) - 1, **accessor})
+            return len(views) - 1
+
+        doc = {"asset": {"version": "2.0"}, "scene": 0, "scenes": [{"nodes": [0]}], "nodes": [{"mesh": 0}],
+               "meshes": [{"primitives": []}], "materials": [], "textures": [], "images": []}
+        for k in range(pictures):
+            corners = np.array([[k, 0, 0], [k + 0.9, 0, 0], [k + 0.9, 1, 0], [k, 1, 0]], "<f4")
+            held(corners.tobytes(), componentType=5126, count=4, type="VEC3",
+                 min=corners.min(0).tolist(), max=corners.max(0).tolist())
+            held(np.array([[0, 1], [1, 1], [1, 0], [0, 0]], "<f4").tobytes(), componentType=5126, count=4, type="VEC2")
+            held(np.array([0, 1, 2, 0, 2, 3], "<u4").tobytes(), componentType=5125, count=6, type="SCALAR")
+            png = io.BytesIO()
+            Image.new("RGB", (8, 8), (200, 40 * k, 0)).save(png, "PNG")
+            doc["images"].append({"bufferView": held(png.getvalue()), "mimeType": "image/png"})
+            doc["textures"].append({"source": k})
+            doc["materials"].append({"pbrMetallicRoughness": {"baseColorTexture": {"index": k}}})
+            doc["meshes"][0]["primitives"].append(
+                {"attributes": {"POSITION": 3 * k, "TEXCOORD_0": 3 * k + 1}, "indices": 3 * k + 2, "material": k}
+            )
+        doc.update(bufferViews=views, accessors=accessors, buffers=[{"byteLength": len(blob)}])
+        text = json.dumps(doc).encode()
+        text += b" " * (-len(text) % 4)
+        path = os.path.join(self.out_dir, "made.glb")
+        with open(path, "wb") as fh:
+            fh.write(struct.pack("<4sII", b"glTF", 2, 28 + len(text) + len(blob)))
+            fh.write(struct.pack("<I4s", len(text), b"JSON") + text + struct.pack("<I4s", len(blob), b"BIN\0") + blob)
+        return path
+
+    def test_a_picture_inside_a_glb_is_written_beside_the_mesh(self):
+        """PyMeshLab names it ``texture_0``, of no format, and then could not save the mesh at all
+        (2026-12-27, a mesh from ComfyUI)."""
+        src = self._glb()
+        out = MeshOps.fit(src, self._sphere(), os.path.join(self.out_dir, "delivery", "low.obj"))["path"]
+        self.assertGreater(self._uv_area(out), 0.99)
+        with open(out + ".mtl", encoding="utf-8") as fh:
+            self.assertIn("map_Kd made_texture_0.png", fh.read())
+        picture = os.path.join(os.path.dirname(out), "made_texture_0.png")
+        self.assertTrue(os.path.isfile(picture))
+        # Written again, the picture there is kept, as any image of that name is.
+        before = os.stat(picture).st_mtime_ns
+        MeshOps.fit(src, self._sphere(), out)
+        self.assertEqual(os.stat(picture).st_mtime_ns, before)
+
+    def test_measuring_a_glb_writes_no_picture(self):
+        src = self._glb()
+        MeshOps.measure(src)
+        self.assertEqual(os.listdir(self.out_dir), ["made.glb"])
+
+    def test_several_pictures_inside_a_glb_are_said_and_the_mesh_is_written(self):
+        src = self._glb(pictures=2)
+        with self.assertLogs("pythontk.file_utils.mesh_ops", level="WARNING") as logged:
+            out = MeshOps.fit(src, self._sphere(), os.path.join(self.out_dir, "delivery", "low.obj"))["path"]
+        self.assertIn("2 pictures", "\n".join(logged.output))
+        self.assertEqual(MeshOps.measure(out)["faces"], 4)
 
     def test_uvs_without_a_texture_are_said(self):
         src = self._textured(texture=False)

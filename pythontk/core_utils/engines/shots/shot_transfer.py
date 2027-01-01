@@ -786,8 +786,7 @@ class ShotTransfer(_ShotTransferInternal):
         The keys are content (an attribute's animation, which the carrier bakes
         or drops), so an importer whose later steps read them -- a rig built
         from the hand-off, driven by a keyed attribute -- lands them before
-        those steps and the section's shots after
-        (:meth:`~pythontk.ShotStore.land_channels`).
+        those steps and the section's shots after.
 
         Parameters:
             section: What :meth:`encode` wrote.

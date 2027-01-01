@@ -2,6 +2,7 @@
 # coding=utf-8
 from bisect import bisect_left
 import math
+from operator import mul
 from typing import (
     Callable,
     Dict,
@@ -160,15 +161,16 @@ class MathUtils(
 
     @classmethod
     def metres_per_unit(
-        cls, unit: str, default: Optional[float] = None
+        cls, unit: Union[str, float], default: Optional[float] = None
     ) -> Optional[float]:
-        """Meters in one *unit* (a :attr:`LENGTH_UNIT_FACTORS` key, any case).
+        """Meters in one *unit* (a :attr:`LENGTH_UNIT_FACTORS` key, any case, or
+        the meters themselves, where a scene's unit is any length).
 
         The scale a record's DCC lengths travel beside (``unit_scale``), so a
         reader in meters -- glTF, a game engine -- multiplies them back.
 
         Parameters:
-            unit (str): mm, cm, m, km, in, ft, yd or mi.
+            unit (str | float): mm, cm, m, km, in, ft, yd or mi; or a number of meters.
             default (float, optional): What an unknown unit answers.
 
         Returns:
@@ -177,6 +179,8 @@ class MathUtils(
         Example:
             MathUtils.metres_per_unit("cm")  -> 0.01
         """
+        if isinstance(unit, (int, float)):
+            return float(unit)
         factor = cls.LENGTH_UNIT_FACTORS.get(str(unit).lower())
         return default if factor is None else factor / 100.0
 
@@ -929,12 +933,118 @@ class MathUtils(
 
         result = ((ay * bz) - (az * by), (az * bx) - (ax * bz), (ax * by) - (ay * bx))
 
-        if normalize:
-            # safe_normalize returns the (zero) result unchanged for a degenerate
-            # cross product (parallel/collinear inputs) instead of dividing by 0.
-            result = cls.safe_normalize(result, result, normalize)
+        # Parallel by the angle, not the size: two tiny edges have a normal too, and what
+        # rounding leaves of two long parallel ones is none (it returns as it is).
+        if normalize and cls.get_magnitude(result) > 1e-9 * cls.get_magnitude(a) * cls.get_magnitude(b):
+            result = cls.normalize(result, normalize)
 
         return result
+
+    @staticmethod
+    def matrix_product(
+        a: Sequence[Sequence[float]], b: Sequence[Sequence[float]]
+    ) -> List[List[float]]:
+        """The product of two matrices held as nested rows, of any size that meets.
+
+        Parameters:
+            a: The left matrix, a sequence of rows.
+            b: The right matrix, as many rows as *a* has columns.
+
+        Returns:
+            Its rows: each row of *a* by each column of *b*. For column vectors *b*
+            applies first, for row vectors *a* does.
+
+        Raises:
+            ValueError: A row of *a* is not as long as *b* has rows.
+
+        Example:
+            matrix_product([[1, 2], [3, 4]], [[0, 1], [1, 0]]) #returns: [[2, 1], [4, 3]]
+        """
+        if any(len(row) != len(b) for row in a):
+            raise ValueError(f"a matrix of {len(b)} rows takes one of {len(b)} columns on its left")
+        columns = list(zip(*b))
+        return [[sum(map(mul, row, column)) for column in columns] for row in a]
+
+    @staticmethod
+    def flat_matrix_product(a: Sequence[float], b: Sequence[float]) -> List[float]:
+        """The product of two 4 x 4 matrices, each 16 numbers, a row after another.
+
+        Written out, as a scene multiplies thousands: each term is added in turn, so its last
+        digit is the same on every Python (:meth:`matrix_product`'s ``sum`` rounds floats
+        another way from 3.12 on).
+
+        Parameters:
+            a: The left matrix; for points as rows (Maya's layout) it applies first.
+            b: The right matrix.
+
+        Returns:
+            The 16 numbers of ``a b``. Two matrices held column after column give theirs with
+            the arguments the other way round.
+
+        Raises:
+            ValueError: One of them is not 16 numbers.
+        """
+        a0, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14, a15 = a
+        b0, b1, b2, b3, b4, b5, b6, b7, b8, b9, b10, b11, b12, b13, b14, b15 = b
+        return [
+            a0 * b0 + a1 * b4 + a2 * b8 + a3 * b12, a0 * b1 + a1 * b5 + a2 * b9 + a3 * b13,
+            a0 * b2 + a1 * b6 + a2 * b10 + a3 * b14, a0 * b3 + a1 * b7 + a2 * b11 + a3 * b15,
+            a4 * b0 + a5 * b4 + a6 * b8 + a7 * b12, a4 * b1 + a5 * b5 + a6 * b9 + a7 * b13,
+            a4 * b2 + a5 * b6 + a6 * b10 + a7 * b14, a4 * b3 + a5 * b7 + a6 * b11 + a7 * b15,
+            a8 * b0 + a9 * b4 + a10 * b8 + a11 * b12, a8 * b1 + a9 * b5 + a10 * b9 + a11 * b13,
+            a8 * b2 + a9 * b6 + a10 * b10 + a11 * b14, a8 * b3 + a9 * b7 + a10 * b11 + a11 * b15,
+            a12 * b0 + a13 * b4 + a14 * b8 + a15 * b12, a12 * b1 + a13 * b5 + a14 * b9 + a15 * b13,
+            a12 * b2 + a13 * b6 + a14 * b10 + a15 * b14, a12 * b3 + a13 * b7 + a14 * b11 + a15 * b15,
+        ]  # fmt: skip
+
+    @staticmethod
+    def flat_matrix_inverse(m: Sequence[float]) -> List[float]:
+        """The inverse of a 4 x 4 matrix of 16 numbers (:meth:`flat_matrix_product`'s layout).
+
+        A place (any move, turn, scale and shear, its translation the last four numbers) is
+        written out; any other is eliminated row by row.
+
+        Parameters:
+            m: The matrix, a row or a column after another.
+
+        Returns:
+            The 16 numbers of its inverse, laid out as *m* is.
+
+        Raises:
+            ValueError: *m* is not 16 numbers.
+            ZeroDivisionError: *m* has no inverse: a scale of zero, or rows that lie in one
+                plane but for what rounding leaves. However small a scale is, it has one.
+
+        Example:
+            flat_matrix_inverse([2,0,0,0, 0,2,0,0, 0,0,2,0, 4,6,8,1])[12:] #returns: [-2.0, -3.0, -4.0, 1.0]
+        """
+        a, b, c, a3, d, e, f, d3, g, h, i, g3, x, y, z, w = m
+        if not (a3 or d3 or g3) and w == 1.0:
+            p, q, r = e * i - f * h, f * g - d * i, d * h - e * g
+            size = a * p + b * q + c * r
+            # Its volume against the most its rows could span: under 1e-15 of that is rounding.
+            if size * size > 1e-30 * (a * a + b * b + c * c) * (d * d + e * e + f * f) * (g * g + h * h + i * i):
+                p, q, r = p / size, q / size, r / size
+                s, t, u = (c * h - b * i) / size, (a * i - c * g) / size, (b * g - a * h) / size
+                v, w, o = (b * f - c * e) / size, (c * d - a * f) / size, (a * e - b * d) / size
+                return [
+                    p, s, v, 0.0, q, t, w, 0.0, r, u, o, 0.0,
+                    -(x * p + y * q + z * r), -(x * s + y * t + z * u), -(x * v + y * w + z * o), 1.0,
+                ]  # fmt: skip
+        rows = [[*m[r * 4 : r * 4 + 4], *(1.0 if c == r else 0.0 for c in range(4))] for r in range(4)]
+        least = [1e-15 * max(map(abs, row[:4])) for row in rows]  # what rounding leaves of each
+        for c in range(4):
+            pivot = max(range(c, 4), key=lambda r: abs(rows[r][c]))
+            if abs(rows[pivot][c]) <= least[pivot]:
+                raise ZeroDivisionError("the matrix has no inverse")
+            rows[c], rows[pivot], least[c], least[pivot] = rows[pivot], rows[c], least[pivot], least[c]
+            d = rows[c][c]
+            rows[c] = [v / d for v in rows[c]]
+            for r in range(4):
+                if r != c and rows[r][c]:
+                    f = rows[r][c]
+                    rows[r] = [a - f * b for a, b in zip(rows[r], rows[c])]
+        return [v for row in rows for v in row[4:]]
 
     @classmethod
     def move_point_relative(cls, p, d, v=None):
@@ -1065,12 +1175,12 @@ class MathUtils(
         return (spread, drawn) if faces else spread
 
     @staticmethod
-    def nearest_triangles(points, vertices, triangles, chunk: Optional[int] = None):
+    def nearest_triangles(points, vertices, triangles, chunk: Optional[int] = None, spots: bool = False):
         """How far each of *points* is from a triangle mesh's surface, and the
         triangle it is nearest: every point against every triangle. Exact,
-        and as slow as the two counts multiplied: a host with an accelerated
-        search (a BVH, an intersector) answers the same question for a dense
-        mesh, and this is what it is held to.
+        and as slow as the two counts multiplied: a dense mesh is
+        ``TriangleTree``'s, or a host's own search's (a BVH, an
+        intersector), and this is what they are held to.
 
         Parameters:
             points: The points, a row each (x, y, z; further values ignored).
@@ -1078,10 +1188,12 @@ class MathUtils(
             triangles: Vertex indices, three a triangle (flat, or a row each).
             chunk: Points measured in one pass; sized to the mesh when
                 ``None`` (memory, not the answer).
+            spots: Give where on the surface each is nearest to too.
 
         Returns:
             ``(distances, triangle indices)``, one each a point: ``inf`` and
-            ``-1`` where the mesh has no triangle.
+            ``-1`` where the mesh has no triangle. With *spots*, a row each of
+            those places after them (``nan`` where there is none).
 
         Example:
             nearest_triangles([(0.2, 0.2, 3)], [(0, 0, 0), (1, 0, 0), (0, 1, 0)], [0, 1, 2])
@@ -1091,9 +1203,10 @@ class MathUtils(
 
         count = len(points)
         distances, nearest = np.full(count, np.inf), np.full(count, -1, dtype=np.int64)
+        places = np.full((count, 3), np.nan)
         rows = np.asarray(triangles, dtype=np.int64).reshape(-1, 3)
         if not count or not len(rows):
-            return distances, nearest
+            return (distances, nearest, places) if spots else (distances, nearest)
         query = np.asarray(points, dtype=float).reshape(count, -1)[:, :3]
         corners = np.asarray(vertices, dtype=float).reshape(len(vertices), -1)[:, :3][rows]
         a, b, c = corners[None, :, 0], corners[None, :, 1], corners[None, :, 2]
@@ -1106,7 +1219,8 @@ class MathUtils(
             best = reach.argmin(axis=1)
             distances[start : start + step] = reach[np.arange(len(best)), best]
             nearest[start : start + step] = best
-        return distances, nearest
+            places[start : start + step] = spot[np.arange(len(best)), best]
+        return (distances, nearest, places) if spots else (distances, nearest)
 
     @staticmethod
     def get_center_of_two_points(
@@ -1762,6 +1876,39 @@ class MathUtils(
         return abs(value - round(value)) <= tolerance
 
     @staticmethod
+    def is_near(a, b, within: float) -> bool:
+        """Whether *b*, an array of *a*'s shape (a matrix, a point), is *a* as far as numbers of
+        that size can say: none is further from *a*'s than *within* of the greatest in *a*, or of
+        one where that is less. Single precision keeps so many digits, not so many decimals: what
+        it leaves of a matrix grows with how far off that stands.
+
+        Example:
+            is_near([0.0, 1000.0], [0.0, 1000.001], 2e-6) #returns: True
+            is_near([0.0, 1.0], [0.0, 1.001], 2e-6) #returns: False
+        """
+        import numpy as np
+
+        a = np.asarray(a)
+        return bool(np.abs(a - b).max() <= within * max(1.0, float(np.abs(a).max())))
+
+    @staticmethod
+    def unit_factor(factor: float, within: float = 1e-6, units: Sequence[float] = (1.0, math.degrees(1.0), math.radians(1.0))) -> float:
+        """*factor*, measured, as the change of unit it is, where it is one but for a share of *within*
+        (what single precision leaves of it): one of *units* a power of ten off, as a meter's
+        centimeters and a radian's degrees are. Any other is given back as it came.
+
+        Example:
+            unit_factor(99.999994) #returns: 100.0
+            unit_factor(-57.29578) #returns: -57.29577951308232
+            unit_factor(2.54) #returns: 2.54
+        """
+        for unit in units if factor and math.isfinite(factor) else ():
+            near = unit * 10.0 ** round(math.log10(abs(factor) / unit))
+            if abs(abs(factor) - near) <= within * near:
+                return math.copysign(near, factor)
+        return factor
+
+    @staticmethod
     def step_offset(
         value: float,
         step: float,
@@ -2165,6 +2312,74 @@ class MathUtils(
         )
 
     @staticmethod
+    def bezier_stray(first: Sequence[float], second: Sequence[float]) -> "np.ndarray":
+        """How far cubic Bezier spans stray from the line between their ends.
+
+        Exact, and from the two inner control points alone: nothing is
+        sampled.  It is what a key reducer asks of a span before it takes the
+        span for a hold, or for a straight run: two equal keys whose tangents
+        slope swing by this much between them.  Where a handle's length
+        counts, the span is a curve in time as well, and the answer is the
+        same.
+
+        Parameters:
+            first: Per span, how far its first inner control point lies off
+                the line, in value units (the sign tells the side). For a
+                tangent of slope ``m`` over a span of ``dt`` that rises by
+                ``dv``, it is ``(m * dt - dv) / 3``.
+            second: The same for its second one: ``(dv - m * dt) / 3``.
+
+        Returns:
+            numpy float array, the largest distance along each span.
+        """
+        return _MathCurveFitInternal.bezier_stray(first, second)
+
+    @staticmethod
+    def spans_with_a_frame(
+        times: Sequence[float], tolerance: float = 1e-3
+    ) -> "np.ndarray":
+        """Which spans between keys have a whole frame inside them.
+
+        No tangent can move a frame in any other: a key stands on each frame
+        it covers.  So what a span plays between its keys is asked of these
+        alone, and of none in a per-frame bake.
+
+        Parameters:
+            times: Key times in frames, ascending.
+            tolerance: A key this near a whole frame stands on it.
+
+        Returns:
+            numpy bool array, one flag per span (``len(times) - 1``).
+        """
+        import numpy as np
+
+        t = np.asarray(times, dtype=float)
+        return np.floor(t[:-1] + tolerance) + 1.0 < t[1:] - tolerance
+
+    @staticmethod
+    def unkeyed_frames(times: Sequence[float], tolerance: float = 1e-3) -> "np.ndarray":
+        """The whole frames between the first key and the last that no key stands on.
+
+        What plays there is in the curve and not in its keys, so what judges a curve
+        by samples reads these beside them (:meth:`reduce_samples`).
+
+        Parameters:
+            times: Key times in frames, ascending.
+            tolerance: A key this near a whole frame stands on it.
+
+        Returns:
+            numpy float array, ascending.
+        """
+        import numpy as np
+
+        t = np.asarray(times, dtype=float)
+        if len(t) < 2:
+            return np.zeros(0)
+        frames = np.arange(np.floor(t[0]) + 1.0, np.ceil(t[-1]))
+        after = np.searchsorted(t, frames)
+        return frames[np.minimum(frames - t[after - 1], t[after] - frames) > tolerance]
+
+    @staticmethod
     def keyed_every_frame(
         times: Sequence[float], values: Sequence[float], tolerance: float = 1e-6
     ) -> bool:
@@ -2183,8 +2398,9 @@ class MathUtils(
         """
         if len(times) < 3 or len(times) != len(values):
             return False
-        # A sampler keys frame after frame; an author's keys stand apart.
-        if not any(t2 - t0 <= 2.0 + 2e-6 for t0, t2 in zip(times, times[2:])):
+        # A sampler keys frame after frame; an author's keys stand apart, or a hair after one
+        # another where a tool drew a jump by two (``KeyCurve._with_jumps``).
+        if not any(t2 - t0 <= 2.0 + 2e-6 and min(t1 - t0, t2 - t1) > 0.05 for t0, t1, t2 in zip(times, times[1:], times[2:])):
             return False
         for t0, t1, v0, v1 in zip(times, times[1:], values, values[1:]):
             if t1 - t0 > 1.0 + 1e-6 and abs(v1 - v0) > tolerance * max(1.0, abs(v0), abs(v1)):

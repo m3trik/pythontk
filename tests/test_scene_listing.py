@@ -19,8 +19,8 @@ from conftest import BaseTestCase
 class TestListingRules(BaseTestCase):
     def test_a_suffix_hides_only_at_the_end_of_the_stem(self):
         self.assertEqual(
-            ptk.SceneListing.display_name("C:/p/ITA_LOCKHANDLE.ma", False, "_LOC"),
-            "ITA_LOCKHANDLE.ma",
+            ptk.SceneListing.display_name("C:/p/DOOR_LOCKHANDLE.ma", False, "_LOC"),
+            "DOOR_LOCKHANDLE.ma",
         )
         self.assertEqual(
             ptk.SceneListing.display_name("C:/p/hero_LOC.ma", False, "_LOC"),

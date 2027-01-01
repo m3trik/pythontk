@@ -181,7 +181,7 @@ class WorkspaceMapBase(LoggingMixin):
         self._workspace_data = {}
         workspaces = self.find_available_workspaces()
         if not workspaces:
-            self.logger.warning("No valid workspaces found.")
+            self.logger.info("No valid workspaces found.")
         for name, path in workspaces:
             if os.path.isdir(path):
                 info = self._analyze_workspace(path)

@@ -24,6 +24,7 @@ from typing import Any, Callable, Dict, Iterator, List, Optional, Sequence, Tupl
 
 from pythontk.file_utils.mesh_convert._take_setups import Take, TakeSetups
 from pythontk.file_utils.mesh_convert.glb.edit import GlbEdit, Track
+from pythontk.math_utils._math_utils import MathUtils
 from pythontk.math_utils.quaternion import Quaternion
 
 
@@ -152,13 +153,6 @@ class _GlbReaderInternal:
     @staticmethod
     def _identity() -> List[List[float]]:
         return [[1.0 if r == c else 0.0 for c in range(4)] for r in range(4)]
-
-    @staticmethod
-    def _mat_mul(a: List[List[float]], b: List[List[float]]) -> List[List[float]]:
-        return [
-            [sum(a[r][k] * b[k][c] for k in range(4)) for c in range(4)]
-            for r in range(4)
-        ]
 
     @staticmethod
     def _trs_matrix(
@@ -704,7 +698,7 @@ class GlbReader(_GlbReaderInternal):
         parent, seen = self.parent_of(index), {index}
         while parent is not None and parent not in seen:  # a malformed file's cycle ends
             seen.add(parent)
-            m = self._mat_mul(m, self.local_matrix(parent, time, animation))
+            m = MathUtils.matrix_product(m, self.local_matrix(parent, time, animation))
             parent = self.parent_of(parent)
         return m
 

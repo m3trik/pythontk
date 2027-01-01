@@ -92,7 +92,8 @@ from pythontk.file_utils.mesh_convert._lightmaps import _Lightmaps
 from pythontk.file_utils.mesh_convert._lights import _Lights
 from pythontk.file_utils.mesh_convert._materials import _Materials
 from pythontk.file_utils.mesh_convert._media import _Media
-from pythontk.file_utils.mesh_convert._routes import FORMATS, STEPS, ConversionStep, _Routes
+from pythontk.file_utils.file_conversions import ConversionStep, ConversionTable, FileConversions
+from pythontk.file_utils.mesh_convert._routes import FORMATS, STEPS, _Routes
 from pythontk.file_utils.mesh_convert._shadow_rigs import _ShadowRigs
 from pythontk.file_utils.mesh_convert._sidecar import _Sidecar
 from pythontk.file_utils.mesh_convert._textures import _Textures
@@ -216,7 +217,7 @@ class MeshConvert(HelpMixin):
         6. :meth:`FbxMedia.state_presence` -- each object's ``Visibility``, the
            one property every FBX reader plays, shows it while the
            ``render_effects`` record does;
-        7. :meth:`FbxMedia.drop_redundant_properties` -- each node stamp a
+        7. :meth:`FbxMedia.drop_redundant_properties` -- each stamp a
            record states whole (``_Sidecar.RESTATED_PROPERTIES``: a baked
            object's ``lightmapInfo``, its ``lightmaps`` entry; a rig's
            ``articulatedRigData``, its ``articulation`` record) and the
@@ -830,13 +831,17 @@ class MeshConvert(HelpMixin):
         the FBX. Run last, once every pass has read them.
 
         Removes every record of a carrier node and, from every other node,
-        each stamp a record states whole (``_Sidecar.RESTATED_PROPERTIES``:
-        the bake marker, a rig's ``articulatedRigData``), and the
+        each stamp a record states whole
+        (``_Sidecar.RESTATED_PROPERTIES``: the bake marker, a rig's
+        ``articulatedRigData``), and the
         converter's own notes with them -- what a host
         writes on every node of its own accord (:attr:`HOST_PROPERTIES`) and
         FBX2glTF's flags beside the user properties and a material's
         ``fromFBX`` (its shading model and ``isTruePBR``): nothing reads them
-        once the passes ran. A user property the artist authored is content and stays, under
+        once the passes ran. Nothing private to a scene (``SceneRecords.
+        private``) is left either: a native export writes a scene's own
+        properties whole, the host's private carrier among them, and the
+        folders of the machine it ran on with it. A user property the artist authored is content and stays, under
         ``fromFBX.userProperties`` as the converter wrote it, as does another
         program's extras. An extras object left empty goes, and so does a
         carrier node that holds no content (no mesh, camera, skin or child)
@@ -845,7 +850,7 @@ class MeshConvert(HelpMixin):
 
         Returns:
             How many of the file's objects changed -- nodes, a removed one
-            included, materials and animations.
+            included, meshes, scenes and materials.
         """
         return cls._sidecar.strip_fbx_records(gltf)
 
@@ -854,6 +859,8 @@ class MeshConvert(HelpMixin):
         cls,
         glb: GlbTarget,
         rendering: Optional[Mapping[str, Mapping[str, Any]]] = None,
+        records: Optional[Mapping[str, str]] = None,
+        marks: Iterable[str] = (),
     ) -> bool:
         """State a GLB as every deliverable states itself, whatever wrote it.
 
@@ -863,8 +870,10 @@ class MeshConvert(HelpMixin):
         native exporter puts a scene's custom properties, as JSON text --
         moves to the root's as an object (:meth:`_lift_scene_blocks`); the
         handoff its carrier's ``handoff`` record implies is embedded and named
-        against those blocks (:meth:`_fbx_handoff`); and the records leave its
-        nodes (:meth:`strip_fbx_records`). A file whose carrier holds no
+        against those blocks (:meth:`_fbx_handoff`); each entry that says where
+        its node is points at it by an id the node carries (:class:`RecordIds`);
+        and the records leave its nodes, and what is private to the scene the file
+        (:meth:`strip_fbx_records`). A file whose carrier holds no
         handoff record gets none -- a raw export claims no approved scene.
         Idempotent.
 
@@ -872,11 +881,17 @@ class MeshConvert(HelpMixin):
             glb: ``.glb`` path (modified in place) or an open :class:`GlbEdit`.
             rendering: The export's choices over the lighting recipe, laid
                 over the record's.
+            records: What the write composed (``ExportSnapshot.written``, each
+                key with its text): the file states these and no other,
+                whatever the scene's carriers held when it was written. ``None``
+                keeps what the file holds.
+            marks: The properties to take out of everything the file holds, a
+                material or a mesh as a node: the writing host's own notes on it.
 
         Returns:
             Whether the file changed.
         """
-        return cls._sidecar.finish_glb(glb, rendering)
+        return cls._sidecar.finish_glb(glb, rendering, records, marks)
 
     @classmethod
     def embed_glb_handoff(cls, edit: "GlbEdit", handoff: Mapping[str, Any]) -> None:
@@ -1102,15 +1117,11 @@ class MeshConvert(HelpMixin):
         every unselected object as unlit, which is a false alarm raised
         precisely when the deliverable is correct.
 
-        Returns ``{"present", "ambiguous", "absent"}`` name lists -- one item
-        per ENTRY, so a name two objects share is listed once per object --
-        where *present* is in scope and bindable, *ambiguous* is in scope but
-        matched several nodes nothing tells apart (a real failure), and
-        *absent* has no node in this GLB at all (out of scope -- or, if it was
-        meant to be exported, a name mismatch this cannot tell apart from a
-        scope boundary). Resolved by every reader's rule
-        (``_Media.resolve_entries``), over the record the file carries:
-        the file's own once carried, the converter's copy before.
+        Returns ``{"present", "absent"}`` name lists -- one item per ENTRY, so a
+        name two objects share is listed once per object -- where *present* has
+        its mesh in this GLB, by the id the mesh's node carries, and *absent*
+        has none. Over the record the file carries: the file's own once
+        carried, the converter's copy before.
         """
         return cls._lightmaps.lightmap_manifest_coverage(glb)
 
@@ -1125,8 +1136,7 @@ class MeshConvert(HelpMixin):
         returned. Scoped to
         this GLB: the bake manifest is a SCENE record every export carries
         whole, and counting it against a selection reported every unselected
-        object as unlit. An ambiguous leaf stays in scope -- it IS in the file
-        and did not bind. ``out_of_scope`` is kept rather than dropped: "3 of 3
+        object as unlit. ``out_of_scope`` is kept rather than dropped: "3 of 3
         lit" over a 50-object scene is only reassuring once you can see the
         other 47 were never in the export.
         """
@@ -1137,9 +1147,7 @@ class MeshConvert(HelpMixin):
         """``{node index: entry}``: the mesh nodes a GLB's ``lightmaps`` record
         lights in this file.
 
-        Each record entry resolved to its node by every reader's rule
-        (``_Media.resolve_entries``: by name and hierarchy,
-        namespace-tolerant, a tie left out) whose map the file carries as the
+        Each node carrying the id of a record's entry (``RecordIds.find``) whose map the file carries as the
         bufferView of its name (``SceneRecords.GLB_MEDIA``): what a reader
         binds. The record read is the file's own (:meth:`glb_record`), else
         the converter's copy, in the current schema only.
@@ -1257,6 +1265,7 @@ class MeshConvert(HelpMixin):
         fbx: str,
         entries: Sequence[Mapping[str, Any]],
         logger: Optional[logging.Logger] = None,
+        refused: Optional[Mapping[str, Sequence[str]]] = None,
     ) -> Dict[str, List[str]]:
         """Set each light of a written FBX from its statement, by
         :attr:`FBX_LIGHT_CONVENTION`, so every reader of the file and the GLB
@@ -1280,6 +1289,9 @@ class MeshConvert(HelpMixin):
                 is left as written.
             logger: Where each light left as written is named, once a
                 reason; this package's otherwise.
+            refused: The lights the host states nothing of, ``{name: why}``
+                (sentences): each the file holds keeps its writer's numbers,
+                and is named with why.
 
         Returns:
             ``{"stated", "unstated", "ambiguous", "animated"}`` -- the lights
@@ -1292,7 +1304,7 @@ class MeshConvert(HelpMixin):
             (``FbxMedia.state_lights``). A file that is no binary FBX (an
             ASCII write) is left alone.
         """
-        return cls._lights.state_fbx_lights(fbx, entries, logger)
+        return cls._lights.state_fbx_lights(fbx, entries, logger, refused)
 
     @classmethod
     def fbx_light_values(
@@ -1382,10 +1394,8 @@ class MeshConvert(HelpMixin):
         own made at load).
 
         A GLB with no record is a clean no-op, which is what makes it safe to
-        run unconditionally after every conversion. Each entry resolves to its
-        node by every reader's rule (``_Media.resolve_entries``: exact
-        first, then namespace-tolerant, same-named objects told apart by their
-        ``hierarchy``). Every miss is loud: a name nothing tells apart, a
+        run unconditionally after every conversion. An entry lights each mesh
+        that carries its id (``RecordIds.find``). Every miss is loud: a
         primitive without ``TEXCOORD_1`` (the FBX was exported without the
         second UV set) and a map that cannot be found or encoded are each
         warned, and a map no entry of this file reads does not ride. An entry
@@ -1494,12 +1504,12 @@ class MeshConvert(HelpMixin):
                 held).
 
         Returns:
-            ``[{"materials", "objects", "receivers", "image"}]`` --
+            ``[{"materials", "objects", "nodes", "receivers", "image"}]`` --
             ``receivers`` ``"probe"`` (the capture point's layer, first,
             reading no copy: no materials or objects), ``"interior"`` or
             ``"unbaked"``; ``materials`` the group's material names,
             ``objects`` the mesh nodes reading its copy as the record names
-            them (``{"name", "hierarchy"}``); ``image`` an ``(h, w, 3)``
+            them (``{"name", "hierarchy"}``), ``nodes`` their indices; ``image`` an ``(h, w, 3)``
             float32 array. Empty when there is nothing to light.
         """
         return cls._highlights.highlight_probe_layers(
@@ -1657,7 +1667,7 @@ class MeshConvert(HelpMixin):
         gltf: Dict[str, Any],
         materials: Sequence[set],
         keys: Optional[Mapping[Tuple[int, int], Any]] = None,
-    ) -> List[List[Dict[str, Any]]]:
+    ) -> List[Dict[int, Dict[str, Any]]]:
         return cls._highlights._highlight_receivers(gltf, materials, keys)
 
     @classmethod
@@ -1704,7 +1714,7 @@ class MeshConvert(HelpMixin):
 
     @classmethod
     def apply_glb_shadows(
-        cls, glb: GlbTarget, *, search_dirs: Sequence[str] = ()
+        cls, glb: GlbTarget, *, search_dirs: Sequence[str] = (), own_dirs: Sequence[str] = ()
     ) -> Optional[Dict[str, Any]]:
         """Carry a scene's ``shadows`` record into a GLB, and every file it names.
 
@@ -1733,9 +1743,11 @@ class MeshConvert(HelpMixin):
         resolves to): a plane elsewhere (a selection export) is counted once,
         and an ambiguous one warned. Each file is the FBX's own copy where
         the GLB holds one -- an image the converter named by the file (an FBX
-        that embedded a plane's map for its material) -- else looked for in
-        *search_dirs*, then the GLB's own folder; one found nowhere is warned
-        once, naming its planes, which draw without it. A record of another
+        that embedded a plane's map for its material; two that differ are none)
+        -- or *own_dirs* do, else the one the latest write ships
+        (``MaterialFamilies.packed_file``), else looked for in *search_dirs*, then
+        the GLB's own folder; one found nowhere is warned once, naming its
+        planes, which draw without it. A record of another
         schema, or one the current shape refuses (the file's or the
         converter's copy), is refused and said: re-export.
 
@@ -1746,12 +1758,16 @@ class MeshConvert(HelpMixin):
             glb: ``.glb`` path (modified in place) or an open :class:`GlbEdit`.
             search_dirs: Directories to find the record's files in, in order;
                 the GLB's own directory is tried last.
+            own_dirs: Directories holding the files the source of the GLB
+                embeds, tried before any other.
 
         Returns:
             The record as the file carries it, or ``None`` when the file
             carries none in the current schema.
         """
-        return cls._shadow_rigs.apply_glb_shadows(glb, search_dirs=search_dirs)
+        return cls._shadow_rigs.apply_glb_shadows(
+            glb, search_dirs=search_dirs, own_dirs=own_dirs
+        )
 
     # ------------------------------------- _units.py: a written GLB's length unit
 
@@ -1799,21 +1815,15 @@ class MeshConvert(HelpMixin):
         and the parts a hand grabs. One layout, two containers
         (``RecordSpec.glb_verbatim``): the GLB carries that record as it
         stands, in its version and shape, and binds nothing to a node index.
-        Each reader resolves it in its own scene -- a rig's joints by name
-        over every node, as one assignment (exactly, else by the
-        namespace-stripped leaf); a grabbed part by name under its joint's
-        node, where a production assembly that repeats part names says which
-        is meant -- and poses every part from its parent JOINT's pose, so a
+        Each reader finds a rig's joints and grabbed parts by the ids their
+        nodes carry, and poses every part from its parent JOINT's pose, so a
         flat model chains. The packaged viewer script
         (``preview/features/articulated_rig/``) is one such reader.
 
         What a reader cannot pose is said here, as the record is carried,
-        and by :meth:`verify_glb`: a joint two nodes answer (its rig is not
-        posed; a runtime never poses a guess), a rig only some of whose
-        joints are in the file (not posed), a rig none of whose are (an
-        exported subset: out of scope, counted once), a grabbed part that
-        resolves to no single node under its joint (not grabbable; the rig
-        still plays its clips). Another version, or a record its shape
+        and by :meth:`verify_glb`: a rig with a joint no node carries the id of
+        (not posed), a grabbed part that is no node beside its joint (not
+        grabbable; the rig still plays its clips). Another version, or a record its shape
         refuses, is refused and said: a re-export is the cure.
 
         Idempotent: the record is written whole on every run, the root
@@ -2103,7 +2113,7 @@ class MeshConvert(HelpMixin):
     @classmethod
     def effect_preview_channels(
         cls,
-        nodes: Sequence[str],
+        nodes: Sequence[Tuple[str, Sequence[str]]],
         channel: str,
         keys: Sequence[Sequence[float]],
         colors: Optional[Sequence[Optional[Sequence[float]]]] = None,
@@ -2122,7 +2132,9 @@ class MeshConvert(HelpMixin):
         the keys been authored.
 
         Parameters:
-            nodes: The GLB node names (the DCC's leaf names), deduplicated.
+            nodes: ``(name, places)`` of each: its name in the file (the DCC's
+                leaf name), and where it stands in its scene
+                (``RecordSpec.place``), which points the record at it.
             channel: A node channel of :data:`glb.fades.CHANNELS`
                 (``"opacity"``, ``"highlight"``).
             keys: ``[(frame, value), ...]`` -- a :class:`RampKeys` plan.
@@ -2156,8 +2168,8 @@ class MeshConvert(HelpMixin):
                 opens a clip on its first key floored to its grid).
 
         Returns:
-            ``{take: {(target leaf, channel): [[seconds, value,
-            interpolation], ...]}}``, ``""`` a file's one take; ``{}`` for no
+            ``{take: {(target, channel): [[seconds, value,
+            interpolation], ...]}}``, a node by its id (``EffectKeys.target``), ``""`` a file's one take; ``{}`` for no
             curve.
         """
         return cls._visibility.record_curves(record, offsets)
@@ -2168,7 +2180,7 @@ class MeshConvert(HelpMixin):
         glb: GlbTarget,
         curves: Optional[Dict[str, Any]] = None,
     ) -> Optional[Dict[str, Any]]:
-        """Realize presence as STEP ``scale`` channels every glTF viewer plays.
+        """Realize presence as ``scale`` channels every glTF viewer plays.
 
         glTF animates four things -- translation, rotation, scale and morph
         weights -- and visibility is none of them. Each node the
@@ -2180,6 +2192,8 @@ class MeshConvert(HelpMixin):
         record's "hidden at 0" stated for a viewer that knows no record. A
         zero-scale node rasterizes nothing, which is the established glTF
         idiom for boolean visibility precisely because it needs no extension.
+        A node the clip scales already has its own scale held to nothing while
+        it is absent, in the channel that plays it.
         The gate holds its last state to the clip's end. A clip whose curve
         keeps the node present costs no channel, nor does one with no curve
         for it (it plays the node's rest).
@@ -2192,9 +2206,7 @@ class MeshConvert(HelpMixin):
             glb: ``.glb`` path (modified in place) or an open :class:`GlbEdit`.
             curves: The curves, per clip (:meth:`record_curves`, shifted to
                 each clip's t=0); ``None`` reads the record's as they stand. A
-                curve joins its node by name -- exact, then a unique leaf --
-                and a tie is warned, never guessed
-                (``SceneRecords.TRANSPORT.join``).
+                curve plays on each node that carries its target's id.
 
         Returns:
             ``{"nodes": n, "channels": n, "clips": n}`` describing what was
@@ -3152,7 +3164,7 @@ class MeshConvert(HelpMixin):
             report: As :meth:`gltf_to_fbx`, with the clips ``playing`` and ``parked``.
 
         Returns:
-            The ``.ma`` path, what it cannot state itself in its :class:`HandoffManifest`.
+            The ``.ma`` path.
 
         Raises:
             FileNotFoundError, FileExistsError, ValueError: As :meth:`gltf_to_fbx`.
@@ -3255,7 +3267,7 @@ class MeshConvert(HelpMixin):
 
     # ------------------------- _routes.py: the conversions, declared once
 
-    #: Every format a step reads or writes, by name: ``{name: MeshFormat}``,
+    #: Every format a step reads or writes, by name: ``{name: FileFormat}``,
     #: each with its label and its extensions (the first the one written),
     #: read from its reader's own table (``CadImport.EXTENSIONS``,
     #: ``USD_EXTENSIONS``, ``GLTF_EXTENSIONS``).
@@ -3305,7 +3317,14 @@ class MeshConvert(HelpMixin):
         return cls._routes.route(source, target)
 
     @classmethod
-    def convert(cls, src: str, to: str, **options: Mapping[str, Any]) -> str:
+    def convert(
+        cls,
+        src: str,
+        to: str,
+        *,
+        progress: Optional[Callable[..., Optional[bool]]] = None,
+        **options: Mapping[str, Any],
+    ) -> str:
         """Convert the file at *src* to the format *to*, by the :meth:`route`
         from its own (:meth:`format_of`) -- no DCC involved.
 
@@ -3332,6 +3351,8 @@ class MeshConvert(HelpMixin):
         Parameters:
             src: The source file.
             to: The format to write, a :attr:`FORMATS` name (``"fbx"``).
+            progress: What :meth:`conversions` hands a step a package added;
+                none of this engine's own reports any.
             **options: ``{step method: its keyword arguments}``, as each
                 step takes them (``fbx_to_glb={"overwrite": True}``).
 
@@ -3345,4 +3366,20 @@ class MeshConvert(HelpMixin):
             Whatever a step raises (``FileExistsError`` where its own
             ``overwrite`` is off, a missing package's ``RuntimeError``).
         """
-        return cls._routes.convert(src, to, **options)
+        return cls._routes.convert(src, to, progress=progress, **options)
+
+    @classmethod
+    def conversions(cls) -> FileConversions:
+        """This engine's conversions and those installed packages add
+        (:meth:`FileConversions.installed`), in one planner: what a front end
+        offers. :meth:`route` and :meth:`convert` know this engine's alone, so a
+        script gets the same answer whatever is installed.
+
+        Example:
+            >>> planner = MeshConvert.conversions()
+            >>> planner.convert("C:/scenes/crate.fbx", "glb", fbx_to_glb={"overwrite": True})
+            'C:/scenes/crate.glb'
+        """
+        return FileConversions(
+            ConversionTable(cls.FORMATS, cls.STEPS), *FileConversions.installed(), owner=cls
+        )

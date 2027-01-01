@@ -139,6 +139,37 @@ class TestTiles(TiledPathCase):
         self.assertEqual(len(TiledPath.tiles(pattern)), 1)
 
 
+class TestSetOf(unittest.TestCase):
+    """What to copy so that a path still opens elsewhere."""
+
+    FILES = ("a.1001.png", "a.1002.png", "A.1003.PNG", "a.10010.png", "a.1001.exr", "b.1001.png", "m_u1_v1.png",
+             "m_u2_v1.png", "m_0101.png", "plain.png", "plain2.png", "clip_01.png", "clip_02.png")
+
+    def set_of(self, name):
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as folder:
+            for each in self.FILES:
+                open(os.path.join(folder, each), "wb").close()
+            return [os.path.basename(p) for p in TiledPath.set_of(os.path.join(folder, name))]
+
+    def test_a_tile_or_a_frame_brings_the_files_that_differ_in_that_number_alone(self):
+        same_case = os.path.normcase("A") == "A"
+        want = ["a.1001.png", "a.1002.png"] if same_case else ["A.1003.PNG", "a.1001.png", "a.1002.png"]
+        self.assertEqual(self.set_of("a.1001.png"), want)
+        self.assertEqual(self.set_of("m_u1_v1.png"), ["m_u1_v1.png", "m_u2_v1.png"])
+
+    def test_a_token_brings_its_tiles_and_any_other_file_only_itself(self):
+        self.assertIn("a.1002.png", self.set_of("a.<UDIM>.png"))
+        for name in ("plain.png", "plain2.png", "clip_01.png"):  # a version is no tile
+            self.assertEqual(self.set_of(name), [name])
+
+    def test_nothing_for_a_file_that_is_not_there_and_for_no_path(self):
+        self.assertEqual(self.set_of("gone.1001.png"), [])
+        self.assertEqual(TiledPath.set_of(""), [])
+        self.assertEqual(TiledPath.set_of(None), [])
+
+
 class TestRepresentative(TiledPathCase):
     def test_a_fixed_token_prefers_its_stand_in(self):
         self.touch("rock.1001.png", "rock.1002.png")

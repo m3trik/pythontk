@@ -16,6 +16,7 @@ faces whose meshes stray past the mesher's chord inside their triangles.
 """
 
 import contextlib
+import hashlib
 import json
 import math
 import os
@@ -785,7 +786,8 @@ class TestConvert(unittest.TestCase):
         self.assertNotIn(
             os.path.dirname(self.step).replace("\\", "/"), text.replace("\\\\", "/")
         )
-        self.assertEqual(len(self.record["source"]["sha256"]), 64)
+        with open(self.step, "rb") as fh:
+            self.assertEqual(self.record["source"]["sha256"], hashlib.sha256(fh.read()).hexdigest())
 
 
 @unittest.skipUnless(_HAVE, "OpenCascade (pythontk[cad]) not installed")

@@ -7,8 +7,8 @@ FBX's carrier holds it, on its own ``data_export`` node, and every file the
 record names -- each plane's horizon map, its silhouette and the silhouette atlas --
 as the bufferView named by that file (``SceneRecords.GLB_MEDIA``), through
 the media part every record shares (``_media.py``). Nothing is bound to a material or a node
-and no glTF image or sampler is made: a reader resolves each plane, its
-source and its contact by name in the file's own scene, decodes each map off
+and no glTF image or sampler is made: a reader finds each plane, its
+source and its contact by the ids their nodes carry (``RecordIds``), decodes each map off
 its view and samples it as the record says (a horizon map is data: its
 texels read whole -- the WebXR viewer's own texture takes no mipmaps and
 clamps).
@@ -24,6 +24,7 @@ from urllib.parse import unquote
 
 # Eager: the signatures name GlbEdit / GlbTarget; SceneRecords is the light
 # declaration module every pass reads.
+from pythontk.core_utils.engines.scene_export.material_record import MaterialFamilies
 from pythontk.core_utils.engines.scene_export.scene_records import SceneRecords
 from pythontk.file_utils.mesh_convert.glb.edit import GlbEdit, GlbTarget
 
@@ -60,29 +61,35 @@ class _ShadowRigs:
         what the rigs write, for any other extension)."""
         return cls.MIME_TYPES.get(os.path.splitext(name)[1].lower(), "image/png")
 
-    @staticmethod
-    def _image_bytes(edit: GlbEdit, name: str) -> Optional[bytes]:
+    @classmethod
+    def _image_bytes(cls, edit: GlbEdit, name: str) -> Optional[bytes]:
         """The bytes of the glTF image *edit* already holds as the file *name*,
         or ``None``: an FBX that embedded a plane's map for its material
         arrives with it as an image the converter named by its source file
         (matched on the image's name, with or without its extension, or its
         ``uri``'s file name, percent-decoded as glTF writes it, without case)
-        -- the FBX's own copy, which the pass carries before any loose one."""
+        -- the FBX's own copy, which the pass carries before any loose one. An
+        image stated of another type than the file (a writer's own WebP of the
+        plane's picture) is no copy of it.
+        ``None`` too where images of one name differ: neither says it is the one."""
+        found: List[bytes] = []
         media = SceneRecords.GLB_MEDIA
         wanted = media.fold(name)
         stem = os.path.splitext(wanted)[0]
         for image in edit.images:
+            if image.get("mimeType") not in (None, cls._mime_type(name)):
+                continue
             label = str(image.get("name") or "").lower()
             uri = str(image.get("uri") or "")
             candidates = {label, os.path.splitext(label)[0]}
             if uri and not uri.startswith("data:"):
                 candidates.add(media.fold(unquote(uri.split("?", 1)[0])))
             if wanted in candidates or stem in candidates:
-                return edit.image_bytes(image)
-        return None
+                found.append(edit.image_bytes(image))
+        return found[0] if found and all(data == found[0] for data in found) else None
 
     def apply_glb_shadows(
-        self, glb: GlbTarget, *, search_dirs: Sequence[str] = ()
+        self, glb: GlbTarget, *, search_dirs: Sequence[str] = (), own_dirs: Sequence[str] = ()
     ) -> Optional[Dict[str, Any]]:
         media = SceneRecords.GLB_MEDIA
         shared = self._mc._media  # the resolution and transport every record shares
@@ -103,9 +110,10 @@ class _ShadowRigs:
             planes = [p for p in record.get("planes") or [] if isinstance(p, dict)]
 
             # The FBX's own copy first, as the atlas always was: an image the
-            # GLB holds under the file's name, then the caller's search paths
-            # in its order -- the conversion hands the files the FBX embeds
-            # first -- then the file's own folder.
+            # GLB holds under the file's name, then the files the FBX embeds
+            # (own_dirs). Then what the write itself made (a map baked for it
+            # alone, MaterialFamilies.packed_file), before a file of the name in
+            # the caller's search paths, in its order, and the file's own folder.
             dirs = [d for d in search_dirs if d]
             dirs.append(os.path.dirname(os.path.abspath(edit.path)))
 
@@ -114,23 +122,15 @@ class _ShadowRigs:
             #: atlas), and only for a plane this file carries -- a plane
             #: elsewhere would ship dead bytes.
             wanted: Dict[str, Tuple[str, List[str]]] = {}
-            out_of_scope = 0
-            for plane, nodes, status, leaves in shared.resolved(gltf, planes):
-                name = plane.get("name")
-                if status == "ambiguous":
-                    logger.warning(
-                        "Shadow plane %r: nothing tells its plane apart among the "
-                        "GLB node(s) %s -- ambiguous, its maps not embedded.",
-                        name,
-                        ", ".join(sorted(leaves)),
-                    )
-                    continue
-                if status == "absent" or not nodes:
-                    out_of_scope += 1
+            unmet: List[str] = []
+            for plane, nodes in shared.meshes_of(gltf, planes):
+                name = str(plane.get("name"))
+                if not nodes:
+                    unmet += [name] if nodes is None else []
                     continue
                 for file in self.plane_files(plane):
                     entry = wanted.setdefault(media.fold(file), (file, []))
-                    entry[1].append(str(name))
+                    entry[1].append(name)
 
             missing: List[Tuple[str, List[str]]] = []
             for file, names in wanted.values():
@@ -141,7 +141,11 @@ class _ShadowRigs:
                     continue
                 data = self._image_bytes(edit, file)
                 if data is None:
-                    path = shared.locate(dirs, file)
+                    path = (
+                        shared.locate(own_dirs, file)
+                        or MaterialFamilies.packed_file(file)
+                        or shared.locate(dirs, file)
+                    )
                     if path is not None:
                         with open(path, "rb") as fh:
                             data = fh.read()
@@ -160,12 +164,8 @@ class _ShadowRigs:
                     dirs,
                     ", ".join(names),
                 )
-            if out_of_scope:
-                logger.info(
-                    "Shadow record covers %d plane(s) not in this export "
-                    "(scene-wide record, exported subset); ignored.",
-                    out_of_scope,
-                )
+            if unmet:
+                logger.warning("%s.", SceneRecords.unmet(SceneRecords.SHADOWS, unmet))
             return record
 
     def media_findings(self, gltf: dict) -> Tuple[List[str], List[str]]:
@@ -199,8 +199,8 @@ class _ShadowRigs:
         planes = [p for p in record.get("planes") or [] if isinstance(p, dict)]
         reading = {
             file
-            for plane, nodes, status, _leaves in self._mc._media.resolved(gltf, planes)
-            if nodes and status not in ("ambiguous", "absent")
+            for plane, nodes in self._mc._media.meshes_of(gltf, planes)
+            if nodes
             for file in self.plane_files(plane)
         }
         return self._mc._media.findings(

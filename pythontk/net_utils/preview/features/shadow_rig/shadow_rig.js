@@ -18,10 +18,9 @@
   that file (records.js GLB_MEDIA); `MeshConvert.apply_glb_shadows`
   (pythontk) writes both. This script is the runtime half:
 
-    load   read the record; resolve each plane to its mesh node, and its
-           source and contact to theirs, by the rule every reader resolves a
-           record's names by (kernel/resolve.js: the exact name, else the one
-           after the last ':'; a tie is never guessed); decode each map off
+    load   read the record; find each plane by the id its node carries (each
+           node that does), and its source and contact by theirs, the nearest
+           to it (kernel/extras.js nodesOf); decode each map off
            its view; give every plane one ShaderMaterial (both modes in ONE
            program, `uMode`) -- the silhouette where the rig draws it and the
            file holds it, else the horizon march, else the silhouette as the
@@ -96,17 +95,20 @@
   producer previews), and its `intensity` the
   ceiling, so it lands once. A plane whose source or contact does not
   resolve (a selection export that left one behind) draws at `intensity`,
-  unplaced, and says so once in the console. The DCC bakes no fade, so
-  nothing of the file's material -- its alpha, an animation of it -- is read.
+  unplaced, and says so once in the console. A fade the SCENE gives the plane
+  (its `opacity` in `render_effects`, which the page plays on the plane's
+  material) multiplies it, whatever draws the plane (`viewer.fadeOf`), and one
+  the scene hides, or stands in a group it hides, draws nothing until it shows.
+  Nothing else of the file's material is read, its own alpha least: the DCC
+  bakes no fade, and that alpha is its preview's at the frame it exported.
 
   Activate:  automatic -- PreviewServer.AUTO_SCRIPTS turns it on for any
              deliverable that carries a `shadows` record;
              or bridge.push(scripts=["shadow_rig"]).
 */
 
-import { mediaOf, readBlock, recordsOf } from '../../kernel/extras.js';
+import { mediaOf, nodesOf, readBlock, recordsOf, unmet } from '../../kernel/extras.js';
 import { SHADOWS } from '../../kernel/records.js';
-import { indexNodes, resolveEntries, resolveIndexed } from '../../kernel/resolve.js';
 import { DEFAULT_FALLOFF_POWER, farPoint, placement, shadowFade, shadowModel } from './model.js';
 
 //: Lift above the ground in meters (ShadowRecord.GROUND_LIFT), so the plane
@@ -701,26 +703,6 @@ function readRecord(parser) {
   return readBlock(recordsOf(parser?.json), SHADOWS);
 }
 
-// The glTF node a plane's source or contact names, each name resolved alone
-// by the record rule over every node (resolve.js), against the file's index
-// built once (`names.index`: a file of tens of thousands of nodes and
-// hundreds of planes resolves in milliseconds, not seconds); null for a name
-// the file does not carry or carries on several nodes (warned: a plane never
-// follows a guess). `names.seen` remembers each name's answer for the session.
-function nodeNamed(json, name, role, plane, names) {
-  if (typeof name !== 'string' || !name) return null;
-  if (!names.seen.has(name)) {
-    if (!names.index) names.index = indexNodes(json, { meshes: false });
-    const [found] = resolveIndexed(names.index, [{ name }]);
-    const node = found.nodes && found.nodes.length === 1 ? found.nodes[0] : null;
-    if (found.status === 'ambiguous' || (found.nodes && found.nodes.length > 1)) {
-      console.warn(`shadow_rig: plane ${plane}: its ${role} ${name} names several nodes -- ambiguous, the plane stays as the file has it`);
-    }
-    names.seen.set(name, node);
-  }
-  return names.seen.get(name);
-}
-
 /* ----------------------------------------------------------- the planes --- */
 
 const finite = (value, fallback) => (Number.isFinite(Number(value)) ? Number(value) : fallback);
@@ -1124,7 +1106,7 @@ function refreshCaches(THREE, renderer, session) {
   session.frame += 1;
   const due = [];
   for (const plane of session.planes) {
-    if (!plane.cache) continue;
+    if (!plane.cache || plane.hidden) continue;
     const u = plane.material.uniforms;
     if (!session.cache || !u.uHorizonMap.value || !plane.source || !plane.contact) {
       u.uCached.value = 0;
@@ -1181,9 +1163,23 @@ function attachMap(THREE, session, parser, plane, material) {
   }));
 }
 
+// One opacity for the two materials of a plane drawn on its own, the file's:
+// the page's player writes a fade on whichever its mesh wore as the clip was
+// first played -- the file's until this script takes the mesh, this script's
+// after -- and planes of one faded material share it.
+function shareOpacity(material, original) {
+  Object.defineProperty(material, 'opacity', {
+    configurable: true,
+    enumerable: true,
+    get: () => original.opacity,
+    set: (value) => { original.opacity = value; },
+  });
+}
+
 // `resolve`: glTF node index -> Object3D (`viewer.nodeResolver`); `nameOf`:
-// glTF node index -> its name as the file spells it (`viewer.nodeName`).
-function build(THREE, renderer, model, gltf, environment, resolve, nameOf) {
+// glTF node index -> its name as the file spells it (`viewer.nodeName`);
+// `fadeOf`: a file's material -> the scene's fade of it (`viewer.fadeOf`).
+function build(THREE, renderer, model, gltf, environment, resolve, nameOf, fadeOf) {
   const parser = gltf.parser;
   const json = parser.json;
   const record = readRecord(parser);
@@ -1191,6 +1187,7 @@ function build(THREE, renderer, model, gltf, environment, resolve, nameOf) {
   const session = {
     model,
     environment,
+    fadeOf,
     planes: [],
     batches: [],
     owned: [],
@@ -1205,10 +1202,7 @@ function build(THREE, renderer, model, gltf, environment, resolve, nameOf) {
     frame: 0,
   };
 
-  // Each plane to its mesh node, the planes as ONE assignment (resolve.js);
-  // a plane the file does not carry (a selection export) is passed over.
   const entries = record.planes.filter((entry) => entry && typeof entry === 'object');
-  const resolved = resolveEntries(json, entries);
   // A file the record names that several bufferViews hold is held by none
   // (records.js GLB_MEDIA), said as MeshConvert.verify_glb says it.
   const tied = new Set();
@@ -1223,20 +1217,18 @@ function build(THREE, renderer, model, gltf, environment, resolve, nameOf) {
   if (tied.size) {
     console.warn(`shadow_rig: ${tied.size} file(s) the record names are held by several bufferViews: none is read (${[...tied].join(', ')})`);
   }
-  // The sources' and contacts' names, each resolved alone over one index of
-  // the file's nodes (nodeNamed).
-  const names = { index: null, seen: new Map() };
-  entries.forEach((entry, i) => {
-    const { nodes, status, leaves } = resolved[i];
-    if (status === 'ambiguous') {
-      console.warn(`shadow_rig: plane ${entry.name}: nothing tells it apart from a namesake (${leaves.join(', ')}); left as the file has it`);
-      return;
-    }
-    for (const index of nodes || []) {
-      const plane = makePlane(json, entry, index, resolve, nameOf, names);
+  // Each plane is every node that carries its id (nodesOf): one the file holds
+  // twice draws twice.
+  const absent = [];
+  for (const entry of entries) {
+    const nodes = nodesOf(json, entry.name_id);
+    if (!nodes.length) absent.push(entry.name);
+    for (const index of nodes) {
+      const plane = makePlane(json, entry, index, resolve, nameOf);
       if (plane) session.planes.push(plane);
     }
-  });
+  }
+  if (absent.length) console.warn(`shadow_rig: ${unmet(SHADOWS, absent).text}`);
   if (!session.planes.length) return null;
   // A plane whose fade cannot be evaluated draws at its intensity, unplaced:
   // said once per plane, so a selection export that left its source (or its
@@ -1312,7 +1304,7 @@ function build(THREE, renderer, model, gltf, environment, resolve, nameOf) {
     const u = material.uniforms;
     u.uRect.value.fromArray(plane.rect);
     u.uParams.value.set(plane.opacity, 1);
-    material.opacity = plane.opacity;
+    shareOpacity(material, plane.original);
     plane.lastOpacity = plane.opacity;
     if (plane.mode === 1) {
       const h = plane.horizon;
@@ -1364,7 +1356,7 @@ function build(THREE, renderer, model, gltf, environment, resolve, nameOf) {
 // the fallback a reader that cannot march draws (the record's rule; a reader
 // without the extension draws the horizon).
 /** @param {import('../../kernel/records.js').ShadowPlane} entry */
-function makePlane(json, entry, index, resolve, nameOf, names) {
+function makePlane(json, entry, index, resolve, nameOf) {
   const name = nameOf(index);
   const node = resolve(index);
   const mesh = node && (node.isMesh ? node : node.children.find((child) => child.isMesh));
@@ -1397,10 +1389,11 @@ function makePlane(json, entry, index, resolve, nameOf, names) {
     }
     mode = 0;
   }
-  const source = nodeNamed(json, entry.source, 'source', name, names);
-  const contact = nodeNamed(json, entry.contact, 'contact', name, names);
-  const sourceNode = source === null ? null : resolve(source);
-  const contactNode = contact === null ? null : resolve(contact);
+  // What the plane follows: the nearest to it of the nodes that carry the id.
+  const [sourceNode, contactNode] = [entry.source_id, entry.contact_id].map((id) => {
+    const [found] = nodesOf(json, id, index);
+    return found === undefined ? null : resolve(found);
+  });
   // The quad's UVs, to the unit square: a packed plane's rect is their
   // bounds -- its tile -- and a horizon plane's cache marches over them.
   const rect = normaliseUv(mesh.geometry);
@@ -1445,6 +1438,7 @@ function makePlane(json, entry, index, resolve, nameOf, names) {
     instance: -1,
     opacity: 1,
     lastOpacity: NaN,
+    hidden: false,  // by the file, now (isHidden)
   };
 }
 
@@ -1525,6 +1519,16 @@ function solve(THREE, session, plane) {
   }
   const shadow = shadowModel(contact, light, plane.ground, plane.radius, plane.height, plane.maxStretch);
   return { contact, light, shadow };
+}
+
+// Whether the file hides *object*: it, or a node it stands under, is scaled to
+// nothing, which is how a file states what is not shown at a time. A placement
+// never scales a plane so far (place).
+function isHidden(object, model) {
+  for (let o = object; o && o !== model; o = o.parent) {
+    if (o.scale.lengthSq() === 0) return true;
+  }
+  return false;
 }
 
 // How strongly the plane draws this frame, and the model it was found from:
@@ -1655,16 +1659,19 @@ function update(THREE, renderer, session) {
     // The fade, every frame, from the placement (see the header).
     const { opacity, shadow } = opacityOf(THREE, session, plane);
     plane.opacity = opacity;
-    if (opacity !== plane.lastOpacity) {
-      plane.lastOpacity = opacity;
+    // Hidden, it is left as it is: the scale that hides it is what shows it again.
+    plane.hidden = isHidden(plane.node, session.model);
+    const drawn = plane.hidden ? 0 : opacity * session.fadeOf(plane.original);
+    if (drawn !== plane.lastOpacity) {
+      plane.lastOpacity = drawn;
       if (plane.batch) {
-        plane.batch.iParams.setX(plane.instance, opacity);
+        plane.batch.iParams.setX(plane.instance, drawn);
         plane.batch.iParams.needsUpdate = true;
       } else {
-        plane.material.opacity = opacity;
-        plane.material.uniforms.uParams.value.x = opacity;
+        plane.material.uniforms.uParams.value.x = drawn;
       }
     }
+    if (plane.hidden) continue;
     if (plane.follow) {
       place(THREE, session, plane, shadow);
     } else if (plane.batch) {
@@ -1699,7 +1706,7 @@ export default function shadowRig(viewer) {
     try {
       session = build(
         THREE, viewer.renderer, model, gltf, viewer.scene.environment,
-        viewer.nodeResolver(gltf, model), (index) => viewer.nodeName(gltf, index));
+        viewer.nodeResolver(gltf), (index) => viewer.nodeName(gltf, index), viewer.fadeOf);
     } catch (error) {
       console.warn('shadow_rig: could not read the shadows record', error);
     }

@@ -16,6 +16,10 @@ One family, formerly five flat ``core_utils`` modules:
   run a script, collect its artifact.
 * :mod:`.manifest` -- ``HandoffManifest``: what a payload's format has no form for, at its head.
 * :mod:`.manifest_plan` -- ``ManifestPlan``: ordered, gated replay of its sections.
+* :mod:`.scene_unit` -- ``SceneUnit``: the unit a scene is worked in, from one app to another;
+  ``SceneImage``: the size of its image; ``SceneColors``: how its colors are managed.
+* :mod:`.transfer_options` -- ``TransferOptions``: what a person may choose of a scene that crosses,
+  its names and defaults, read by every door.
 * :mod:`.handoff_scope` -- ``HandoffScope``: the Scope words (``selected`` / ``all`` /
   ``visible``) and their precedence, over lookups each host supplies.
 

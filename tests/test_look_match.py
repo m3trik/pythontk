@@ -297,6 +297,18 @@ class TestLookMatch(unittest.TestCase):
         with self.assertRaises(ValueError):  # already too bright without it
             match.solve("fill", "left", self.truth.with_weights({"key": 3.0}))
 
+    def test_solve_refuses_a_region_that_cannot_be_measured(self):
+        """It answered 0.0000000005 without a word."""
+        match = LookMatch.open(self.session)
+        match.target.add(LookRegion("nowhere", "area", {"rect": [0.5, 0.5, 0.5, 0.5]}))
+        with self.assertRaisesRegex(ValueError, "nowhere.*measure"):
+            match.solve("key", "nowhere")
+        torn = match.layers.load("key").copy()
+        torn[:] = np.nan
+        match.layers.add("key", torn, replace=True)
+        with self.assertRaisesRegex(ValueError, "left.*measure"):
+            LookMatch.open(self.session).solve("key", "left")
+
     def test_a_layer_alone_is_exposed_to_be_seen(self):
         weight, frame = LookMatch.open(self.session).exposed("key", level=0.6)
         luma = frame @ np.array([0.2126, 0.7152, 0.0722])
@@ -357,6 +369,14 @@ class TestLookMatch(unittest.TestCase):
         self.assertEqual(code, 0)
         steps = int(text.split(" in ")[1].split(" steps")[0])
         self.assertLessEqual(steps, 1, text)
+
+    def test_a_frame_of_another_shape_is_refused(self):
+        """Squashed to fit, it scored: every region read the wrong place."""
+        match = LookMatch.open(self.session)
+        width, height = match.size
+        self.assertEqual(match.shown(frame=np.zeros((height * 2, width * 2, 3), np.uint8)).shape, (height, width, 3))
+        with self.assertRaisesRegex(ValueError, f"{height} x {height}.*{width} x {height}"):
+            match.score(frame=np.zeros((height, height, 3), np.uint8))
 
     def test_a_frame_scores_like_the_mix_it_shows(self):
         """An exact capture is judged by the same measures as a prediction."""

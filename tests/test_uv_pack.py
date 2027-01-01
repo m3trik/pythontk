@@ -6,6 +6,7 @@ The engine is an optional dependency, so the packing tests skip cleanly when
 xatlas is absent; the resolve/availability contract is testable either way.
 """
 
+import os
 import time
 import unittest
 
@@ -214,9 +215,9 @@ class TestPackIslands(unittest.TestCase):
         the budget is 25x that."""
         uvs, tris = self._shuffled_strips()
 
-        t0 = time.perf_counter()
+        t0 = time.process_time()  # the work's own: a busy machine is no fault of it
         out = ptk.UvPack._separate_islands(uvs, tris)
-        self.assertLess(time.perf_counter() - t0, 1.5)
+        self.assertLess(time.process_time() - t0, 1.5)
         # Still exactly two islands, each moved as one piece.
         self.assertEqual(len(np.unique(np.round(out - uvs, 9), axis=0)), 2)
 
@@ -364,7 +365,7 @@ class TestPackIslands(unittest.TestCase):
         self.assertEqual(sorted(set(sizes)), [512, 1024, 2048])
         self.assertLessEqual(sizes.count(2048), 8, sizes)
         self.assertGreater(fast.utilization, full.utilization - 0.02)
-        self.assertEqual(ptk.UvPack.island_overlaps([(fast.uvs[0], tris)], 2048), 0)
+        self.assertEqual(ptk.UvPack.island_overlaps([(fast.uvs[0], tris)]), 0)
 
     def test_a_collapsed_island_lands_on_the_page(self):
         """An island whose UVs all sit on one point has no area to pack: the
@@ -426,12 +427,15 @@ class TestPackIslands(unittest.TestCase):
         fold_uvs = np.array([[0.1, 0.1], [0.5, 0.1], [0.5, 0.5], [0.1, 0.5], [0.3, 0.3]], dtype=np.float64)
         fold_tris = np.array([[0, 1, 2], [0, 2, 3], [0, 1, 4]], dtype=np.uint32)  # its third face over its first
 
-        self.assertEqual(ptk.UvPack.island_overlaps([a, b], 256), 0)
-        self.assertEqual(ptk.UvPack.island_overlaps([(fold_uvs, fold_tris)], 256), 0)
-        self.assertGreater(ptk.UvPack.island_overlaps([a, stacked], 256), 0, "across meshes")
+        self.assertEqual(ptk.UvPack.island_overlaps([a, b]), 0)
+        self.assertEqual(ptk.UvPack.island_overlaps([(fold_uvs, fold_tris)]), 0)
+        self.assertEqual(ptk.UvPack.island_overlaps([a, stacked]), 4, "each triangle at fault, across meshes")
+        self.assertEqual(ptk.UvPack.island_overlaps([a, self._quad(0.4, (0.45, 0.05))]), 0, "they only touch")
+        self.assertGreater(ptk.UvPack.island_overlaps([a, self._quad(0.4, (0.4499, 0.05))]), 0, "a tenth of a texel")
+        self.assertEqual(ptk.UvPack.island_overlaps([]), 0)
         result = ptk.UvPack.pack_islands([a, stacked, (fold_uvs, fold_tris)], padding=4)
         packed = list(zip(result.uvs, [a[1], stacked[1], fold_tris]))
-        self.assertEqual(ptk.UvPack.island_overlaps(packed, 1024), 0)
+        self.assertEqual(ptk.UvPack.island_overlaps(packed), 0)
 
     def test_triangle_indexing_past_its_uvs_raises_value_error(self):
         """Refused with the documented error before anything reads it: island
@@ -476,6 +480,114 @@ class _RecordingXatlas:
         self.options = None
         self.PackOptions = PackOptions
         self.Atlas = Atlas
+
+
+def _priority():
+    """This process's Windows priority class; None elsewhere."""
+    if os.name != "nt":
+        return None
+    import ctypes
+
+    kernel32 = ctypes.WinDLL("kernel32")
+    kernel32.GetCurrentProcess.restype = ctypes.c_void_p
+    return kernel32.GetPriorityClass(ctypes.c_void_p(kernel32.GetCurrentProcess()))
+
+
+class _TimedXatlas:
+    """The real engine, noting how long each atlas outlived its last run."""
+
+    def __init__(self):
+        import xatlas
+
+        noted, self.rested, self.alive, self.most = self, [], 0, 0
+        self.priorities = set()
+        self.PackOptions = xatlas.PackOptions
+
+        class Atlas:
+            def __init__(self):
+                self._atlas = xatlas.Atlas()
+                self._ran = None
+                noted.alive += 1
+                noted.most = max(noted.most, noted.alive)
+
+            def __getattr__(self, name):
+                return getattr(self._atlas, name)
+
+            def generate(self, **kwargs):
+                noted.priorities.add(_priority())
+                self._atlas.generate(**kwargs)
+                self._ran = time.perf_counter()
+
+            def __del__(self):
+                noted.alive -= 1
+                if self._ran is not None:
+                    noted.rested.append(time.perf_counter() - self._ran)
+
+        self.Atlas = Atlas
+
+
+@unittest.skipUnless(_XATLAS and np is not None, "Requires xatlas + numpy")
+class TestAnAtlasRestsBeforeItGoes(unittest.TestCase):
+    """A pack hung for good at 0 CPU: the engine's teardown wakes each worker
+    without its lock, so one about to sleep misses it and is waited for forever.
+    With that moment held open 2 ms, a pack that let each atlas go at once hung
+    on its first run; one that let them rest ran 320.
+    Fixed: 2026-12-23
+    """
+
+    @staticmethod
+    def _quads(count=6):
+        quads = [TestPackIslands._quad(0.08 + 0.03 * i, (0.2 * i, 0.0)) for i in range(count)]
+        uvs = np.vstack([q[0] for q in quads])
+        tris = np.vstack([q[1] + 4 * i for i, q in enumerate(quads)]).astype(np.uint32)
+        return uvs, tris
+
+    def _pack(self, mesh, **kwargs):
+        from unittest import mock
+
+        engine = _TimedXatlas()
+        with mock.patch.object(ptk.UvPack, "resolve", return_value=engine):
+            try:
+                ptk.UvPack.pack_islands([mesh], padding=4, **kwargs)
+            except RuntimeError as error:
+                self.assertIn("Could not fit", str(error))
+        return engine
+
+    def _assert_rested(self, engine):
+        import pythontk.geo_utils.uv.pack as pack_module
+
+        self.assertEqual(engine.alive, 0, "an atlas, and its threads, outlived the pack")
+        self.assertGreaterEqual(min(engine.rested), pack_module._RestedAtlases.REST)
+        self.assertLessEqual(engine.most, pack_module._RestedAtlases.MOST + 1)
+
+    def test_every_run_of_a_search_does(self):
+        engine = self._pack(self._quads(), resolution=1024)
+        self.assertGreater(len(engine.rested), 16)
+        self._assert_rested(engine)
+
+    @unittest.skipUnless(_priority() == 0x20, "Requires Windows, at normal priority")
+    def test_the_engine_runs_above_normal_priority_and_the_pack_puts_it_back(self):
+        """Beside other busy programs an atlas took 350 ms to end its threads,
+        each waiting its turn, and a pack makes up to 40: 3 ms so.
+        Fixed: 2026-12-23"""
+        engine = self._pack(self._quads(), resolution=256)
+        self.assertEqual(engine.priorities, {0x8000})
+        self.assertEqual(_priority(), 0x20)
+
+    def test_a_content_driven_packs_do(self):
+        self._assert_rested(self._pack(self._quads()))
+
+    def test_a_pack_that_fails_does(self):
+        from unittest import mock
+
+        with mock.patch.object(ptk.UvPack, "_fixed_page_generate") as search:
+
+            def run_then_fail(xatlas, arrays, padding, rotate, *_args, **_kwargs):
+                ptk.UvPack._generate(xatlas, arrays, padding, rotate, False)
+                raise RuntimeError("Could not fit the islands")
+
+            search.side_effect = run_then_fail
+            self._assert_rested(self._pack(self._quads(), resolution=256))
 
 
 @unittest.skipUnless(_XATLAS and np is not None, "Requires xatlas + numpy")

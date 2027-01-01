@@ -1,8 +1,8 @@
 // Reading the deliverable's blocks: each record the glTF holds, under its
 // key, in the schema this page reads -- both from records.js, generated
-// from pythontk's declarations. Pure -- no three.js, no page -- so a
-// feature imports it without the stage, which builds the renderer as it
-// loads.
+// from pythontk's declarations -- and the nodes its entries point at
+// (nodesOf). Pure -- no three.js, no page -- so a feature imports it without
+// the stage, which builds the renderer as it loads.
 
 import { CARRIER, GLB_MEDIA, RECORDS, RELEASED_LIGHTING, RETIRED_BLOCK_KEYS } from './records.js';
 
@@ -79,6 +79,57 @@ export function recordsOf(json) {
   return held;
 }
 
+const CARRIED = new WeakMap();
+
+// The node each node of *json* is under, and those that carry each id
+// (CARRIER.id), by index: read once per document.
+function carriedBy(json) {
+  if (CARRIED.has(json)) return CARRIED.get(json);
+  const above = new Map();
+  const held = new Map();
+  (Array.isArray(json.nodes) ? json.nodes : []).forEach((node, index) => {
+    // glTF allows a node one parent: the first listed wins.
+    for (const child of node?.children || []) if (!above.has(child)) above.set(child, index);
+    const id = node?.extras?.[CARRIER.id];
+    if (id && typeof id === 'string') held.set(id, [...(held.get(id) || []), index]);
+  });
+  const found = { above, held };
+  CARRIED.set(json, found);
+  return found;
+}
+
+/**
+ * The nodes of the glTF *json* the id *id* of a record's entry is, by index:
+ * each that carries it (an instance's places, a copy made since), none for
+ * an id no node carries. pythontk's `RecordIds.find`, which the live suite
+ * holds this to; no name is ever searched for.
+ *
+ * @param {any} json The parsed glTF document.
+ * @param {any} id
+ * @param {number | null} [beside] The entry's own node, for what it points at
+ *   beside that one: of several the nearest, whose line up the tree meets
+ *   that node's the lowest; none where that leaves several.
+ * @returns {number[]}
+ */
+export function nodesOf(json, id, beside = null) {
+  const { above, held } = carriedBy(json);
+  const found = held.get(id) || [];
+  if (beside === null || found.length < 2) return found;
+  const line = (index) => {
+    const steps = new Set();  // nearest first; a cycle ends it
+    for (let at = index; at !== undefined && !steps.has(at); at = above.get(at)) steps.add(at);
+    return steps;
+  };
+  const own = [...line(beside)];
+  const far = found.map((index) => {
+    const steps = line(index);
+    const met = own.findIndex((at) => steps.has(at));
+    return met < 0 ? own.length : met;
+  });
+  const near = found.filter((_index, i) => far[i] === Math.min(...far));
+  return near.length === 1 ? near : [];
+}
+
 // A clip name as a record joins it to the file's take: matched ignoring case,
 // as the guide says of the `audio` record's cues and the render effects'
 // curves, a shot's clip being unique so.
@@ -139,6 +190,15 @@ export function unfound(block, name) {
   return {
     level: 'error',
     text: `the delivery's ${block.key} record names ${name}, which the delivery does not carry: export the delivery again`,
+  };
+}
+
+// The load issue for the *names* *block*'s record gives what no node of the
+// file carries the id of (nodesOf): pythontk SceneRecords.unmet's sentence.
+export function unmet(block, names) {
+  return {
+    level: 'warning',
+    text: `the delivery's ${block.key} record names ${names.join(', ')}, which no object of the delivery carries the id of: export it again with the Scene Exporter`,
   };
 }
 

@@ -17,10 +17,12 @@ import math
 import os
 import re
 import shutil
+from contextlib import contextmanager
 from functools import lru_cache
-from typing import Any, Dict, FrozenSet, Iterable, Iterator, List, NamedTuple, Optional, Sequence, Set, Tuple
+from typing import Any, Dict, FrozenSet, Iterable, Iterator, List, Mapping, NamedTuple, Optional, Sequence, Set, Tuple
 
 from pythontk.file_utils.ma_file.ma_edits import MaEdits
+from pythontk.file_utils.ma_file.ma_history import MaHistory
 from pythontk.file_utils.usd.layers import UsdLayers
 
 
@@ -65,8 +67,29 @@ class MaNodeTypes:
             kinds = self._kinds[node_type] = frozenset(self.chain(node_type))
         return kinds
 
+    def own(self, node_type: str) -> Dict[str, list]:
+        """The attributes *node_type* holds beyond the transform or joint it is a kind of
+        (HumanIK's effector: its reach, pinning and look), as :meth:`rows` gives them; none
+        for a transform, a joint, and a type of neither."""
+        kinds = self.kinds(node_type) if node_type in self else frozenset()
+        base = "joint" if "joint" in kinds else "transform" if "transform" in kinds else None
+        if base is None or node_type == base:
+            return {}
+        plain = self.rows(base)
+        return {name: row for name, row in self.rows(node_type).items() if name not in plain}
+
+    def oriented(self, node_type: str) -> bool:
+        """Whether a node of *node_type*, no joint, holds a joint orient (HumanIK's
+        effector): Maya composes it after the node's turn, as a joint's (``MaEval.local``)."""
+        return node_type in self and "joint" not in self.kinds(node_type) and "jointOrient" in self.rows(node_type)
+
     def classification(self, node_type: str) -> str:
         return (self._types.get(node_type) or [None, ""])[1]
+
+    def plugin(self, node_type: str) -> Optional[Tuple[str, str]]:
+        """``(name, version)`` of the plug-in that gives *node_type*; ``None`` for Maya's own."""
+        held = (self._types.get(node_type) or [])[3:]
+        return tuple(held[0]) if held else None
 
     def rows(self, node_type: str) -> Dict[str, list]:
         """``{long name: [short, type, flags, parent, default, enum fields?]}``."""
@@ -103,7 +126,7 @@ class MaNodeTypes:
 class MaNode:
     """One node of the file."""
 
-    __slots__ = ("id", "name", "type", "uuid", "parents", "children", "added", "values", "bulk", "flags", "sources", "outs", "locked", "default", "shared", "sizes", "text", "units")
+    __slots__ = ("id", "name", "type", "uuid", "parents", "children", "added", "values", "bulk", "flags", "sources", "outs", "locked", "default", "shared", "sizes", "text", "units", "way")
 
     def __init__(self, uid: int, name: str, node_type: str):
         self.id, self.name, self.type = uid, name, node_type
@@ -127,6 +150,12 @@ class MaNode:
         self.sizes: Dict[str, int] = {}
         self.text: List[str] = []  # what is stated of it, as the file has it
         self.units: Dict[str, str] = {}  # what its numbers are in
+        self.way: Sequence[int] = ()  # down to it, of one read at another than the first of its places (``MaTextScene``)
+
+    @property
+    def is_time_curve(self) -> bool:
+        """Whether it is a key curve over time, where a driven key's is over any number."""
+        return self.type.startswith("animCurveT")
 
 
 class MaWords(Sequence[str]):
@@ -165,14 +194,30 @@ class MaWire(NamedTuple):
 class MaText:
     """The nodes a ``.ma`` holds, and how they are wired and hung."""
 
-    TOKEN = re.compile(r'"((?:[^"\\]|\\.)*)"|([^\s;]+)')
+    #: What a string holds, its escapes as they stand: a step for each of those, none for each letter.
+    WITHIN = r'[^"\\]*(?:\\.[^"\\]*)*'
+    TOKEN = re.compile(rf'"({WITHIN})"|([^\s;]+)')
+    _STRING = re.compile(WITHIN)
+    #: What starts a string, ends a statement, or is a comment, where no string is.
+    _MARK = re.compile(r'"|;|//[^\n]*')
+    #: A number that is none, as C++ on Windows spells it.
+    _NO_NUMBER = re.compile(r"([+-]?)(?:(1\.#INF)|1\.#(?:IND|QNAN|SNAN)|nan\((?:ind|snan)\))0*")
     ESCAPED = re.compile(r"\\.")
     STEP = re.compile(r"([A-Za-z_]\w*)(?:\[(-?\d+)(?::(\d+))?\])?")
     ESCAPES = {"n": "\n", "t": "\t", "r": "\r"}
     TRUE, FALSE = frozenset({"yes", "on", "true"}), frozenset({"no", "off", "false"})
     LONG = 200  # letters of numbers at a ``setAttr``'s end that are left as they are
-    #: How many numbers one element of a run takes, by attribute type.
-    WIDTH = {"3Double": 3, "3Float": 3, "3Short": 3, "3Int": 3, "2Double": 2, "2Float": 2, "2Short": 2, "2Int": 2, "4Double": 4, "matrix": 16}
+    #: A row of numbers something moves a part of, or of switches, as Maya has one: a
+    #: ``compound`` whose parts are its own name and their places (:meth:`give_row`); it keys
+    #: no part of an array, and has none of switches.
+    ROW = "row"
+    #: The vectors an attribute is kept whole as (a position, a color): its children are
+    #: its slots, never numbers of their own.
+    VECTORS = ("3Double", "3Float", ROW)
+    #: The rows of numbers an attribute holds, one of them each (:meth:`give_array`).
+    ARRAYS = ("t:doubleArray", "t:Int32Array")
+    #: What a vector given to a node (:meth:`give`) names its slots by, after its own name.
+    SLOTS = "XYZ"
     #: What the nodes of every scene are, where the file only selects them.
     DEFAULTS = {
         "time1": "time", "hardwareRenderingGlobals": "hardwareRenderingGlobals", "renderPartition": "partition",
@@ -189,14 +234,21 @@ class MaText:
         "defaultViewColorManager": "viewColorManager", "dof1": "dof", "hyperGraphInfo": "hyperGraphInfo",
         "hyperGraphLayout": "hyperLayout", "globalCacheControl": "globalCacheControl", "strokeGlobals": "strokeGlobals",
         "dynController1": "dynController", "lightList1": "lightList", "openPBRSurface1": "openPBRSurface",
+        "hardwareRenderGlobals": "hardwareRenderGlobals", "defaultLightList1": "defaultLightList", "shaderGlow1": "shaderGlow",
     }  # fmt: skip
     #: What a new scene's file says it was made by: without it Maya reads an old one's, its colors too.
     MADE_BY = {"application": "maya", "product": "Maya 2025", "version": "2025"}
-    #: The color management of a new scene, as Maya sets it.
-    COLORS = {
-        "cfp": "<MAYA_RESOURCES>/OCIO-configs/Maya2022-default/config.ocio", "vtn": "ACES 1.0 SDR-video (sRGB)",
-        "vn": "ACES 1.0 SDR-video", "dn": "sRGB", "wsn": "ACEScg", "otn": "ACES 1.0 SDR-video (sRGB)",
-        "potn": "ACES 1.0 SDR-video (sRGB)",
+    #: What a new scene's own nodes hold and their types do not, by the names Maya writes them by in
+    #: each file it saves: it opens one that leaves them out with the types' own (measured in Maya
+    #: 2025: pixels of no width, a viewport that rounds its light).
+    NEW = {
+        "defaultColorMgtGlobals": {
+            "cfe": True, "cfp": "<MAYA_RESOURCES>/OCIO-configs/Maya2022-default/config.ocio", "vtn": "ACES 1.0 SDR-video (sRGB)",
+            "vn": "ACES 1.0 SDR-video", "dn": "sRGB", "wsn": "ACEScg", "otn": "ACES 1.0 SDR-video (sRGB)",
+            "potn": "ACES 1.0 SDR-video (sRGB)",
+        },
+        "defaultResolution": {"pa": 1}, "hardwareRenderingGlobals": {"fprt": True},
+        "initialShadingGroup": {"ro": True}, "initialParticleSE": {"ro": True},
     }  # fmt: skip
 
     def __init__(self, types: Optional[MaNodeTypes] = None):
@@ -208,13 +260,24 @@ class MaText:
         self._numbered: Dict[Tuple[str, bool, Optional[int]], int] = {}  # the last number `free_name` gave
         self.roots: List[int] = []
         self._named: Dict[str, List[int]] = {}
+        self._tails: Dict[str, Dict[int, Dict[str, Set[int]]]] = {}  # what `ends_at` worked out, by name
         self.units = {"linear": "cm", "angle": "deg", "time": "film"}
+        #: Whether what it is told comes of an app that holds a number in single precision. A limit typed 0.24 is
+        #: 0.23999999463558197 there, which leaves a switch that reads the slider at its end all but off.
+        self.single = False
+        self.shown: Dict[str, str] = {}  # the units it opens in, where its numbers are in others (:attr:`worked`)
         self.file_info: Dict[str, str] = {}
         self.unread: Dict[str, int] = {}  # statements this reader has no use for
+        #: ``{a plug a statement names, which no node read has: the statement's verb}``; the statement is left out.
+        self.astray: Dict[str, str] = {}
         self.missing: List[str] = []  # files named and not there, not a ``.ma``, or being read
         #: ``{a reference's node: whether it is unloaded}``, as the first file to name it says.
         self.unloaded: Dict[str, bool] = {}
         self._reading: List[str] = []  # each file being read, and the one it is read for
+        self._only: Optional[FrozenSet[str]] = None  # the node types a part of a file is read of (:meth:`load`)
+        self.valued = True  # whether what a node's attributes hold is read (:meth:`load`)
+        self.closing: List[str] = []  # each light link and each word of metadata, as it is stated, where they are not
+        self._trial: Optional[Dict[Tuple[MaNode, str], Tuple[Any, ...]]] = None  # what :meth:`trial` hears
         self.path = ""
         self.head: List[str] = []  # each ``requires``
         #: Each ``connectAttr`` by its place in the file, and the places of those each node is on the way of.
@@ -223,24 +286,83 @@ class MaText:
         self._met: Dict[int, Set[int]] = {}
         self._wired = 0  # the place last given
         self._free: Dict[Tuple[int, str], int] = {}  # each array's next place, above all it was given
+        self.history = MaHistory(self)  # what a builder's records change, to be taken back
+        #: Whether :meth:`write` had letters to say that the file's code page has not.
+        self.numbered = False
+
+    def touch(self, node: MaNode) -> None:
+        """Say that *node* is about to change (:attr:`history`). Each method here that changes
+        one does; what changes a node by hand calls it first."""
+        if self.history.who is not None:
+            self.history.touch(node)
 
     # ---------------------------------------------------------------- the text
     @classmethod
     def statements(cls, lines: Iterable[str]) -> Iterator[str]:
-        """Each statement whole: one ends at a ``;`` that ends a line and stands in
-        no string."""
+        """Each statement whole, without its comments: one ends at a ``;`` that stands in no string."""
         held: List[str] = []
-        quotes = 0
+        inside = False  # a string
         for line in lines:
-            if not held and (line.startswith("//") or not line.strip()):
+            if '"' not in line and ";" not in line and (inside or "/" not in line):  # as millions of a mesh's
+                if held or line.strip():
+                    held.append(line)
                 continue
-            held.append(line)
-            quotes += line.count('"') - (cls.ESCAPED.findall(line).count('\\"') if "\\" in line else 0)
-            if quotes % 2 == 0 and line.rstrip().endswith(";"):
-                yield "".join(held)
-                held, quotes = [], 0
+            quotes = line.count('"')
+            if inside and not quotes:
+                held.append(line)
+                continue
+            ends = line.find(";")
+            whole = ends < 0 or not line[ends + 1 :].strip()
+            if not inside and whole and quotes % 2 == 0 and "//" not in line and not (quotes and "\\" in line):  # as all but a few are
+                if held or line.strip(" \t\n;"):
+                    held.append(line)
+                if ends >= 0 and held:
+                    yield "".join(held)
+                    held = []
+                continue
+            start = at = 0
+            while True:
+                if inside:
+                    at = cls._STRING.match(line, at).end()
+                    if at >= len(line):
+                        break
+                    inside = line[at] != '"'  # else a backslash that ends the line
+                    at += 1
+                    continue
+                mark = cls._MARK.search(line, at)
+                if mark is None:
+                    break
+                at = mark.end()
+                if mark.group() == '"':
+                    inside = True
+                    continue
+                part = line[start : at if mark.group() == ";" else mark.start()]
+                if held or part.strip(" \t\n;"):
+                    held.append(part if held or not start else part.lstrip())
+                start = at
+                if mark.group() == ";" and held:
+                    rest = line[at:]
+                    yield "".join(held) + ("\n" if rest.strip() else rest)
+                    held = []
+            if held or line[start:].strip():
+                held.append(line[start:] if held or not start else line[start:].lstrip())
         if held:
             yield "".join(held)
+
+    @classmethod
+    def real(cls, text: Any) -> float:
+        """The number *text* is, one that is none (``-nan(ind)``, ``1.#INF``) too.
+
+        Raises:
+            ValueError: It is no word for a number.
+        """
+        try:
+            return float(text)
+        except ValueError:
+            said = cls._NO_NUMBER.fullmatch(text)
+            if said is None:
+                raise
+            return float(f"{said[1]}inf") if said[2] else math.nan
 
     @classmethod
     def tokens(cls, statement: str) -> List[Tuple[str, bool]]:
@@ -253,10 +375,31 @@ class MaText:
                 out.append((match.group(2), False))
         return out
 
+    #: What a part of a file (:meth:`load`'s *only*) reads whatever it leaves out: what the
+    #: whole of it is in, and each node named, which says whether what follows is read.
+    OF_THE_FILE = frozenset({"requires", "currentUnit", "fileInfo", "createNode", "select"})
+    #: The statements that are of the node last named, read where that node is.
+    OF_A_NODE = frozenset({"setAttr", "addAttr", "rename", "lockNode"})
+
     @classmethod
-    def load(cls, path: str) -> "MaText":
-        """The file at *path* and every file it references."""
+    def load(cls, path: str, only: Optional[Iterable[str]] = None, values: bool = True) -> "MaText":
+        """The file at *path* and every file it references.
+
+        Parameters:
+            path: The file.
+            only: Read no node but those of these types and those every scene has (its
+                ``script`` nodes, for what a file says of its time slider): a part of a
+                large file at the cost of its lines. Nothing else of it is read, its
+                wires and what it references included, so a node whose parent is left
+                out stands under none.
+            values: Read what each attribute holds. Without, a node has its statements as
+                they stand (``MaNode.text``) and nothing in ``values``: how the file is
+                hung and wired, at a tenth of the time. A wire keeps its plug where
+                nothing declares it (a plug-in's own on one of Maya's nodes).
+        """
         scene = cls()
+        scene._only = None if only is None else frozenset(only)
+        scene.valued = values
         scene._add_defaults()
         scene.path = os.path.abspath(path)
         scene.read(scene.path)
@@ -275,10 +418,12 @@ class MaText:
         scene.units.update(units)
         scene.file_info.update(cls.MADE_BY)
         scene._add_defaults()
-        managed = scene.find("defaultColorMgtGlobals")[0]
-        scene.put(managed, "cfe", True)
-        for plug, value in cls.COLORS.items():
-            scene.put(managed, plug, value, kind="string")
+        for name, held in cls.NEW.items():
+            for plug, value in held.items():
+                scene.put(scene.find(name)[0], plug, value, kind="string" if isinstance(value, str) else "")
+        asked = scene.find("defaultRenderGlobals")[0]  # as Maya says what a bare face wears: it opens a file that does not with lambert1
+        scene.say(asked, 'addAttr -ci true -h true -sn "dss" -ln "defaultSurfaceShader" -dt "string"')
+        scene.put(asked, "dss", next(iter(cls.DEFAULT_VALUES)), kind="string")
         return scene
 
     def view(self) -> MaNode:
@@ -290,17 +435,44 @@ class MaText:
             found[0].default = True
         return found[0]
 
+    #: What a node every scene has holds that its type does not, as Maya makes it (measured in
+    #: a new scene of Maya 2025): a file that says nothing of one is read so.
+    DEFAULT_VALUES = {"standardSurface1": {"baseColorR": 0.4, "baseColorG": 0.4, "baseColorB": 0.4, "specularRoughness": 0.5}}
+
+    @classmethod
+    def as_new(cls, name: str, types: Optional[MaNodeTypes] = None) -> Dict[str, Any]:
+        """What the node *name* of every scene holds in a new one (:attr:`NEW`), a setting its type
+        declares under its long name."""
+        held = cls.NEW.get(name, {})
+        rows = (types or MaNodeTypes.get()).rows(cls.DEFAULTS[name])
+        return {long: held.get(row[0], row[4]) for long, row in rows.items()}
+
+    #: An expression's words for the clock.
+    CLOCK = re.compile(r"(?<![\w.$])(?:frame|time)(?!\w)")
+
     def _add_defaults(self) -> None:
         for name, node_type in self.DEFAULTS.items():
             if node_type in self.types:
-                self._add(name, node_type, None).default = True
+                node = self._add(name, node_type, None)
+                node.default = True
+                node.values.update(self.DEFAULT_VALUES.get(name, {}))
 
     def _wire_defaults(self) -> None:
-        """What every scene wires and no file says: the first shading group's shader."""
+        """What every scene wires and no file says: the clock into each expression that reads it
+        (Maya does as it opens one a file leaves unwired); and the first shading group's
+        shader, the one the file names (``defaultRenderGlobals``), else its Maya's own (a
+        selection Maya exports names none): ``standardSurface1`` from Maya 2024 on,
+        ``lambert1`` before."""
+        clock = next((n for n in self.nodes.values() if n.default and n.type == "time"), None)
+        for node in self.nodes.values() if clock is not None else ():
+            if node.type == "expression" and "time" not in node.sources and self.CLOCK.search(str(node.values.get("internalExpression") or "")):
+                self.connect((clock.id, "outTime"), (node.id, "time"))
         group = next((n for n in self.nodes.values() if n.default and n.name == "initialShadingGroup"), None)
         if group is None or "surfaceShader" in group.sources:
             return
-        named = next((n.values["defaultSurfaceShader"] for n in self.nodes.values() if "defaultSurfaceShader" in n.values), "lambert1")
+        year = next((int(hit.group(1)) for line in self.head for hit in [re.match(r'requires maya "(\d{4})', line)] if hit), 0)
+        own = "standardSurface1" if year >= 2024 else "lambert1"
+        named = next((n.values["defaultSurfaceShader"] for n in self.nodes.values() if "defaultSurfaceShader" in n.values), own)
         shader = next(iter(self.find(str(named)) or self.find("lambert1")), None)
         if shader is not None:
             self.connect((shader.id, "outColor"), (group.id, "surfaceShader"))
@@ -329,12 +501,19 @@ class MaText:
             self._reading.pop()
 
     def _read(self, lines: Iterable[str], prefix: str, path: str) -> None:
-        reader = _Reader(self, prefix, path)
+        reader, codec = _Reader(self, prefix, path), getattr(lines, "encoding", None) or "utf-8"
         for statement in self.statements(lines):
+            if "&#" in statement:
+                statement = self.lettered(statement, codec)
             verb = statement.split(None, 1)[0]
+            if self._only is not None and verb not in self.OF_THE_FILE and not (reader.kept and verb in self.OF_A_NODE):
+                continue
             act = getattr(reader, f"do_{verb}", None)
             if act is None:
                 self.unread[verb] = self.unread.get(verb, 0) + 1
+                reader.keep(verb, statement)
+            elif verb == "setAttr" and not self.valued:
+                reader.keep(verb, statement)
             else:
                 cut = statement.rfind('"') + 1 if verb == "setAttr" and len(statement) > 2 * self.LONG else 0
                 if len(statement) - cut > self.LONG and cut:
@@ -343,6 +522,13 @@ class MaText:
                     act(self.tokens(statement)[1:])
                 reader.keep(verb, statement)
         reader.edits.make()
+        for node in self.nodes.values():
+            for name in [name for name, row in node.added.items() if row[1] == "compound"]:
+                kids = self.children_of(node, name)
+                if kids == self.parts_of(name, len(kids)):
+                    kinds = {node.added[kid][1] for kid in kids}
+                    if kinds == {"Boolean"} or kinds <= {"Double", "Float", "Int", "Short"} and any(kid in node.sources for kid in kids):
+                        node.added[name][1] = self.ROW
 
     @classmethod
     def codec(cls, path: str) -> str:
@@ -375,8 +561,10 @@ class MaText:
         self._last += 1
         node = MaNode(self._last, name, node_type)
         node.units = self.units
+        self.touch(node)
         self.nodes[node.id] = node
         self._named.setdefault(name, []).append(node.id)
+        self._tails.pop(name, None)
         if parent is not None:
             node.parents.append(parent)
             self.nodes[parent].children.append(node.id)
@@ -387,10 +575,43 @@ class MaText:
     def is_a(self, node: MaNode, kind: str) -> bool:
         return kind in self.types.kinds(node.type)
 
+    def retype(self, node: MaNode, node_type: str) -> None:
+        """Make *node* one of *node_type*. An attribute something gave it that the type
+        holds (by its long name) is the type's own from then on: its value and wires stay,
+        its declaration goes (Maya refuses one declared again), and it is keyable as the
+        type has it. A choice given by its word is that choice, and left where the type has
+        no such word."""
+        self.touch(node)
+        node.type = node_type
+        rows = self.types.rows(node_type)
+        own = {attr: row for attr, row in node.added.items() if attr in rows}
+        if not own:
+            return
+        for attr in own:
+            del node.added[attr]
+        words = {attr: node.values.pop(attr, None) for attr, row in own.items() if row[1] == "t:String" and rows[attr][1] != row[1]}
+        says = re.compile(r'^\s*(?:addAttr\b.*-ln|setAttr\b[^"]*)\s"\.?(%s)"' % "|".join(map(re.escape, own)))
+        kept = []
+        for statement in node.text:
+            said = says.search(statement)
+            if said is not None:
+                if said[1] in words or statement.split(None, 1)[0] == "addAttr":
+                    continue
+                if "k" not in rows[said[1]][2]:
+                    statement = statement.replace(" -k on ", " ", 1)
+            kept.append(statement)
+        node.text = kept
+        for attr, word in words.items():
+            fields = (rows[attr] + [None] * 6)[5] or {}
+            if word in fields.values():
+                self.give(node, attr, word)
+
     def rename(self, node: MaNode, name: str) -> None:
         """Give *node* another *name*."""
+        self.touch(node)
         self._named[node.name].remove(node.id)
         self._numbered.clear()
+        self._tails.clear()
         node.name = name
         self._named.setdefault(name, []).append(node.id)
 
@@ -421,19 +642,43 @@ class MaText:
                     out.append(way)
         return out
 
+    def ends_at(self, name: str, many: int) -> Dict[str, Set[int]]:
+        """``{the end of a path, *many* names long: the ids of the nodes it names}`` of each path down to a node called
+        *name*: :meth:`find`, for all of that name at once."""
+        held = self._tails.setdefault(name, {})
+        if many not in held:
+            held[many] = {}
+            for uid in self._named.get(name, ()):
+                for way in self.chains(uid):
+                    if len(way) >= many:
+                        held[many].setdefault("|".join(self.nodes[at].name for at in way[-many:]), set()).add(uid)
+        return held[many]
+
     def chains(self, uid: int) -> List[List[int]]:
         """Each way down to the node *uid*: one per instance."""
-        ways = self._ways.get(uid)
-        if ways is None:
-            node = self.nodes[uid]
-            ways = [up + [uid] for parent in node.parents for up in self.chains(parent)] if node.parents else [[uid]]
-            self._ways[uid] = ways
-        return ways
+        held = [] if uid in self._ways else [uid]
+        while held:  # its parents' first, without recursion: a chain may be a thousand deep
+            at = held[-1]
+            parents = self.nodes[at].parents
+            unknown = [parent for parent in parents if parent not in self._ways]
+            if unknown:
+                held += unknown
+                continue
+            self._ways[held.pop()] = [up + [at] for parent in parents for up in self._ways[parent]] if parents else [[at]]
+        return self._ways[uid]
 
     # --------------------------------------------------------------- the plugs
     def row(self, node: MaNode, attr: str) -> Optional[list]:
         """What is declared of *node*'s *attr* (its long name)."""
         return node.added.get(attr) or self.types.rows(node.type).get(attr)
+
+    def lacks(self, node: MaNode, attr: str) -> bool:
+        """Whether *node* has no *attr* (its long name) until it is added: one nothing
+        declares, or one Arnold gives Maya's own nodes while it is loaded (``aiRadius``),
+        which a scene states by adding it: it opens alike with Arnold and without, and
+        Arnold reads it either way (measured in Maya 2025)."""
+        arnolds = attr[:2] == "ai" and attr[2:3].isupper() and node.type[:2] != "ai"
+        return attr not in node.added and (arnolds or self.row(node, attr) is None)
 
     def long(self, node: MaNode, name: str) -> Optional[str]:
         """The long name of *node*'s attribute *name* (either name), or ``None``."""
@@ -479,6 +724,7 @@ class MaText:
         return head + dot
 
     def connect(self, source: Tuple[int, str], target: Tuple[int, str]) -> None:
+        self.touch(self.nodes[target[0]])
         self.disconnect(target)
         self.nodes[target[0]].sources[target[1]] = source
         self.nodes[source[0]].outs.setdefault(source[1], []).append(target)
@@ -503,8 +749,10 @@ class MaText:
         return [uid for ends in node.outs.values() for uid, _plug in ends if self.nodes[uid].type == node_type]
 
     def disconnect(self, target: Tuple[int, str]) -> None:
-        was = self.nodes[target[0]].sources.pop(target[1], None)
-        if was is not None:
+        node = self.nodes[target[0]]
+        if target[1] in node.sources:
+            self.touch(node)
+            was = node.sources.pop(target[1])
             self.nodes[was[0]].outs[was[1]].remove(target)
 
     def unwire(self, ends: Iterable[Tuple[MaNode, str]]) -> List[MaWire]:
@@ -545,6 +793,7 @@ class MaText:
     def _sever(self, place: int) -> MaWire:
         """Take a wire out, and what it joined apart."""
         source, target = self._ends[place]
+        self.touch(self.nodes[target[0]])
         if self.nodes[target[0]].sources.get(target[1]) == source:
             self.disconnect(target)
         return self._cut(place)
@@ -558,6 +807,34 @@ class MaText:
         """The wires that start at *node*, end at it or pass by it, in the file's order."""
         return [self._wires[place] for place in self._meeting((node.id,))]
 
+    def wires_into(self, node: MaNode) -> Dict[int, Tuple[MaWire, Tuple[int, str], Tuple[int, str]]]:
+        """``{its place in the file: (a wire that ends at *node*, the two plugs it joins)}``."""
+        return {place: (self._wires[place], *self._ends[place]) for place in self._meeting((node.id,)) if self._ends[place][1][0] == node.id}
+
+    def cut(self, places: Iterable[int]) -> None:
+        """Take out the wires at *places* (:meth:`wires_into`)."""
+        for place in places:
+            self._sever(place)
+
+    def rejoin(self, wires: Mapping[int, Tuple[MaWire, Tuple[int, str], Tuple[int, str]]]) -> List[MaWire]:
+        """Have each of *wires* (:meth:`wires_into`) at its place in the file, joined as it was.
+        Those an end of which is gone are returned."""
+        gone = []
+        for place, (wire, source, target) in sorted(wires.items()):
+            if any(uid not in self.nodes for uid in (*wire.source, *wire.target)):
+                gone.append(wire)
+                continue
+            if self.nodes[target[0]].sources.get(target[1]) != source:
+                self.connect(source, target)
+            self._stand(place, wire, source, target)
+        self._wires = dict(sorted(self._wires.items()))
+        return gone
+
+    def _stand(self, place: int, wire: MaWire, source: Tuple[int, str], target: Tuple[int, str]) -> None:
+        self._wires[place], self._ends[place] = wire, (source, target)
+        for uid in {*wire.source, *wire.target}:
+            self._met.setdefault(uid, set()).add(place)
+
     def _meeting(self, uids: Iterable[int]) -> List[int]:
         """The places of the wires that start, end or pass at one of *uids*."""
         return sorted(set().union(*(self._met.get(uid, ()) for uid in uids)))
@@ -569,6 +846,11 @@ class MaText:
             self._met[uid].discard(place)
         return wire
 
+    def last(self, uids: Iterable[int]) -> None:
+        """State the nodes *uids* after all others, in the order given."""
+        for uid in uids:
+            self.nodes[uid] = self.nodes.pop(uid)
+
     def drop(self, *uids: int) -> None:
         """Take nodes, and what hangs under them alone, out of the scene; of what hangs under
         another too, the sets this instance of it was in."""
@@ -578,6 +860,8 @@ class MaText:
         for place in self._meeting(gone):
             source, target = self._ends[place]
             if source[0] not in self.nodes or target[0] not in self.nodes:
+                if target[0] in self.nodes:
+                    self.touch(self.nodes[target[0]])
                 self._cut(place)
             elif source[1].startswith("instObjGroups") and not all(uid in self.nodes for uid in self._wires[place].source):
                 self._sever(place)  # it passed by one that went
@@ -586,11 +870,13 @@ class MaText:
         node = self.nodes.get(uid)
         if node is None:
             return
+        self.touch(node)
         gone.append(uid)
         for kid in list(node.children):
             if self.nodes[kid].parents == [uid]:
                 self._drop(kid, gone)
             else:
+                self.touch(self.nodes[kid])
                 self.nodes[kid].parents.remove(uid)
                 self._ways.clear()
         for plug in list(node.sources):
@@ -603,13 +889,45 @@ class MaText:
             self.roots.remove(uid)
         self._named[node.name].remove(uid)
         self._numbered.clear()
+        self._tails.clear()
         del self.nodes[uid]
+
+    @property
+    def worked(self) -> Dict[str, str]:
+        """The units a person works the scene in: those its file ends in."""
+        return {**self.units, **self.shown}
+
+    def restore(self, node: MaNode, parents: Sequence[int]) -> None:
+        """Have *node*, a dropped one too, stand in the scene under *parents*, among what
+        hangs there in the order the file made them."""
+        there = node.id in self.nodes
+        if there and list(parents) == node.parents:
+            return
+        if there:
+            for above in node.parents:
+                self.nodes[above].children.remove(node.id)
+            self.roots = [uid for uid in self.roots if uid != node.id]
+        else:
+            self.nodes[node.id] = node
+            self.nodes = dict(sorted(self.nodes.items()))
+            self._named.setdefault(node.name, []).append(node.id)
+        node.parents = list(parents)
+        for beside in [self.nodes[above].children for above in parents] or ([self.roots] if self.is_a(node, "dagNode") else []):
+            beside.insert(sum(uid < node.id for uid in beside), node.id)
+        self._numbered.clear()
+        self._tails.clear()
+        self._ways.clear()
 
     # ------------------------------------------------------------- the writing
     def stated(self) -> Iterator[str]:
         """The text of the nodes and of the wires between them, a statement at a time:
         each node after what it hangs under."""
-        yield from self.head or ['requires maya "2025";\n']
+        if not any(line.startswith("requires maya ") for line in self.head):
+            # The year's first, which each update of it opens (one after it warns of an older
+            # file); an update's own (``2025ff03``) is an error to every one before it.
+            yield 'requires maya "2025";\n'
+        yield from self.head
+        yield from self._required()
         spoken = None
         done: Set[int] = set()
 
@@ -640,9 +958,25 @@ class MaText:
             for above in node.parents[1:]:
                 yield f'parent -s -nc -r -add "{self.path_to(self.chains(node.id)[0])}" "{self.path_to(self.chains(above)[0])}" ;\n'
         for wire in self._wires.values():
-            source, target = self.path_to(wire.source), self.path_to(wire.target)
+            # a node the scene may have already is at the root, whatever namespace this is imported in
+            source, target = (f":{path}" if self.nodes[way[-1]].shared and path[0] != "|" else path for way, path in ((way, self.path_to(way)) for way in (wire.source, wire.target)))
             yield f'connectAttr "{source}.{wire.out}" "{target}.{wire.into}"{wire.words};\n'
+        yield from self.closing
+        if self.shown:  # last: a wire made after it would have a conversion of the new unit put on it
+            yield self._unit_line(self.worked)
         yield "// End\n"
+
+    def _required(self) -> Iterator[str]:
+        """A ``requires`` for each plug-in the head does not name that gives a node of the file,
+        as Maya writes one: where it is not loaded, Maya loads it before it reads the node,
+        which would be of no type it knows without it."""
+        given: Dict[Tuple[str, str], List[str]] = {}
+        for node_type in sorted({node.type for node in self.nodes.values() if not node.default}):
+            by = self.types.plugin(node_type)
+            if by is not None and not any(f'"{by[0]}"' in line for line in self.head):
+                given.setdefault(by, []).append(node_type)
+        for (name, version), node_types in given.items():
+            yield f"requires{''.join(f' -nodeType {json.dumps(each)}' for each in node_types)} {json.dumps(name)} {json.dumps(version)};\n"
 
     @staticmethod
     def _unit_line(units: Dict[str, str]) -> str:
@@ -666,8 +1000,8 @@ class MaText:
         return "".join(f"|{self.nodes[uid].name}" for uid in way)
 
     def write(self, path: str) -> str:
-        """Write the whole scene to *path*, and return it. A character Maya's
-        :meth:`codeset` has no place for is written ``?``, as Maya writes it."""
+        """Write the whole scene to *path*, and return it, each letter Maya's :meth:`codeset`
+        has no place for by its number (:meth:`encoded`; :attr:`numbered` says there was one)."""
         with open(path, "wb") as fh:
             fh.write(f"//Maya ASCII 2025 scene\n//Codeset: {self.codeset()}\n".encode("ascii"))
         codec = self.codec(path)
@@ -677,8 +1011,36 @@ class MaText:
                 try:
                     fh.write(text.encode(codec, "surrogateescape"))
                 except UnicodeEncodeError:
-                    fh.write(text.encode(codec, "replace"))
+                    fh.write(self.encoded(text, codec))
+                    self.numbered = True
         return path
+
+    #: A letter written by its number (:meth:`encoded`).
+    NUMBERED = re.compile(r"&#(\d{3,7});")
+
+    @staticmethod
+    def encoded(text: str, codec: str) -> bytes:
+        """*text* in *codec*, a letter that has no place for as XML writes one, ``&#21517;``: Maya,
+        which writes ``?`` for the letter itself, holds, shows and saves that as it is (measured
+        in 2025)."""
+        return b"".join(one.encode(codec, "surrogateescape" if "\udc80" <= one <= "\udcff" else "xmlcharrefreplace") for one in text)
+
+    @classmethod
+    def lettered(cls, text: str, codec: str) -> str:
+        """*text* of a file in *codec* with each letter :meth:`encoded` numbered as itself; a number
+        that is of a letter *codec* has is a person's own words."""
+
+        def letter(found: Any) -> str:
+            try:
+                one = chr(int(found.group(1)))
+                one.encode(codec, "surrogatepass")
+            except UnicodeEncodeError:
+                return one
+            except (OverflowError, ValueError):
+                pass
+            return found.group(0)
+
+        return cls.NUMBERED.sub(letter, text)
 
     # ------------------------------------------------------------ a tool's own data
     #: A line of a tool's document: a comment, which Maya reads past and never saves.
@@ -699,13 +1061,13 @@ class MaText:
             return None
 
     @staticmethod
-    def _unescaped_lines(text: str, width: int = 4000) -> List[str]:
-        """*text* in lines of about *width*, whole, none ending in a backslash: Maya
+    def _unescaped_lines(text: str) -> List[str]:
+        """*text* in lines of about 4000 letters, whole, none ending in a backslash: Maya
         reads a line that does as going on into the next. A run of backslashes
         longer than a line ends the line past it."""
         lines, start = [], 0
         while start < len(text):
-            cut = min(start + width, len(text))
+            cut = min(start + 4000, len(text))
             back = cut
             while start < back < len(text) and text[back - 1] == "\\":
                 back -= 1
@@ -727,6 +1089,8 @@ class MaText:
             TypeError: *data* is no JSON value; nothing was written.
             ValueError: *path* is no ``.ma``.
         """
+        from pythontk.file_utils._file_utils import FileUtils
+
         mark = cls.NOTE.format(key).encode("ascii")
         lines = [mark + part.encode("ascii") + b"\n" for part in cls._unescaped_lines(json.dumps(data))]
         part = f"{path}.part"
@@ -736,7 +1100,7 @@ class MaText:
                 new.writelines([line for line in head if not line.startswith(mark)] + lines)
                 old.seek(sum(map(len, head)))
                 shutil.copyfileobj(old, new, 1 << 20)
-            os.replace(part, path)
+            FileUtils.replace_file(part, path)
         finally:
             if os.path.exists(part):
                 os.remove(part)
@@ -750,16 +1114,86 @@ class MaText:
         return lines
 
     # ----------------------------------------------------------- the authoring
-    @staticmethod
-    def spelled(name: str) -> str:
+    #: The words Maya keeps for itself, which no node is named (it numbers one: ``off1``),
+    #: measured in Maya 2025: its script's words, and the values it reads as true or false.
+    MAYA_WORDS = frozenset(
+        "on off yes no true false int float string vector matrix if else for while proc global return break continue do in switch case default".split()
+    )
+
+    #: The namespaces each of its scenes holds: no node outside one has their names either.
+    MAYA_SPACES = frozenset(("UI", "shared"))
+
+    @classmethod
+    def spelled(cls, name: str) -> str:
         """*name* as Maya can hold it: each part a ``:`` sets apart (its namespaces, which
         stay) of ASCII letters, digits and ``_``, no digit first, as a rig's id spells that
-        step (``UsdLayers.spelled``)."""
-        return ":".join(UsdLayers.spelled(part) for part in name.split(":") if part) or "_"
+        step (``UsdLayers.spelled``); a node's own name that is a word Maya keeps for itself numbered as
+        Maya numbers it (:attr:`MAYA_WORDS`: ``off1``), and so one of its own namespaces' (:attr:`MAYA_SPACES`):
+        a namespace may be such a word (``in:arm``)."""
+        *spaces, own = [UsdLayers.spelled(part) for part in name.split(":") if part] or ["_"]
+        kept = cls.MAYA_WORDS if spaces else cls.MAYA_WORDS | cls.MAYA_SPACES
+        return ":".join((*spaces, f"{own}1" if own in kept else own))
+
+    @staticmethod
+    def own_name(name: str) -> str:
+        """*name*, or the last of a path, with no namespace before it: what Maya calls an attribute after
+        its node by (a constraint's ``leadW0``), and tells a name it made up by (``one:multMatrix3``)."""
+        return name[max(name.rfind("|"), name.rfind(":")) + 1 :]
+
+    @classmethod
+    def named_after(cls, said: str, *names: str) -> str:
+        """What is called *said* after the nodes called *names*: in the namespace of the first, by the own name of
+        each (:meth:`own_name`).
+
+        Example:
+            >>> MaText.named_after("mute_{}_{}", "one:hand", "two:lift")
+            'one:mute_hand_lift'
+        """
+        return names[0][: len(names[0]) - len(cls.own_name(names[0]))] + said.format(*map(cls.own_name, names))
+
+    @staticmethod
+    def shape_of(name: str) -> str:
+        """What Maya itself calls the shape of a node called *name*, whose number goes last.
+
+        Example:
+            >>> MaText.shape_of("key"), MaText.shape_of("locator12")
+            ('keyShape', 'locatorShape12')
+        """
+        stem = name.rstrip("0123456789")
+        return f"{stem}Shape{name[len(stem):]}"
+
+    @classmethod
+    def folds_to(cls, given: str, name: str) -> bool:
+        """Whether *name* is what Maya makes of *given*: its spelling (:meth:`spelled`),
+        the number and ``_`` it may end in aside (a taken name numbered, by Maya or by the
+        app that gave it). ``a b`` folds to ``a_b`` and ``a_b_1``; to ``door``, it does not."""
+        def fold(text: str) -> str:
+            return cls.spelled(text).rstrip("0123456789_")
+
+        return fold(given) == fold(name)
+
+    #: The name a node's author gave it, where Maya had to fold it (``1st cube`` written
+    #: ``_1st_cube``): an attribute a writer gives only there (:meth:`given`).
+    GIVEN_NAME = "givenName"
+
+    @classmethod
+    def given(cls, node: MaNode) -> str:
+        """*node*'s name as its author gave it (:attr:`GIVEN_NAME`), while its own is still
+        what Maya makes of that (:meth:`folds_to`): a rename made in Maya since wins."""
+        given = node.values.get(cls.GIVEN_NAME) if cls.GIVEN_NAME in node.added else None
+        return given if isinstance(given, str) and given and cls.folds_to(given, node.name) else node.name
 
     def free_name(self, name: str, node_type: str, parent: Optional[MaNode] = None) -> str:
         """*name*, numbered where a node of *node_type* under *parent* cannot have it:
-        Maya keeps one name for two objects only under two parents."""
+        Maya keeps one name for two objects only under two parents. A name that ends in
+        ``#`` takes there the first number no node of the scene has, as Maya's own tools
+        name what they make (``effector#``). One Maya cannot hold is spelled as it can
+        (:meth:`spelled`): a file that names a node so does not open."""
+        if not re.fullmatch(r"[A-Za-z_:][\w:]*#?", name, re.ASCII):
+            name = self.spelled(name)
+        if name.endswith("#"):
+            count = next(n for n in itertools.count(1) if not self._named.get(f"{name[:-1]}{n}"))
+            return f"{name[:-1]}{count}"
         placed = "dagNode" in self.types.kinds(node_type)
         above = [parent.id] if parent else []
 
@@ -791,6 +1225,7 @@ class MaText:
         Raises:
             ValueError: It names an attribute the node has not.
         """
+        self.touch(node)
         reader = _Reader(self, "", self.path)
         reader.at = node
         for statement in statements:
@@ -803,17 +1238,120 @@ class MaText:
             getattr(reader, f"do_{verb}")(tokens)
             node.text.append(f"\t{statement};\n")
 
+    #: A statement of what a transform's channel is held within.
+    _LIMIT_END = re.compile(r'\tsetAttr .*"\.(?:min|max)\w+Limit"')
+
     def put(self, node: MaNode, plug: str, *numbers: Any, kind: str = "", flags: str = "") -> None:
-        """Set *node*'s *plug*, named as a file names it, to *numbers*, or to a string."""
+        """Set *node*'s *plug*, named as a file names it, to *numbers*, or to a string. What an
+        earlier call set it to by the same words is taken back: a file states it once."""
+        if self._trial is not None:
+            self._trial[node, self.canon(node, plug) or plug] = numbers
+            return
         if kind == "string":
             said = self.quoted(numbers[0])
         else:
-            said = " ".join(map(self.word, numbers))
-        self.say(node, f'setAttr{flags and f" {flags}"} ".{plug}"{kind and f" -type {self.quoted(kind)}"} {said}')
+            said = " ".join(map(self.word, numbers if kind == "matrix" else self._numbers(node, plug, numbers)))
+        states = f'setAttr{flags and f" {flags}"} ".{plug}"{kind and f" -type {self.quoted(kind)}"} '
+        known = len(node.values)
+        self.say(node, states + said)
+        if numbers and len(node.values) == known:  # it held a value already
+            *text, last = node.text
+            node.text = [statement for statement in text if not statement.startswith(f"\t{states}")] + [last]
+        if plug.endswith("LimitEnable"):  # Maya turns down one whose ends cross as it is told, but keeps one they cross after
+            first = next((at for at, statement in enumerate(node.text) if self._LIMIT_END.match(statement)), len(node.text) - 1)
+            node.text.insert(first, node.text.pop())
 
-    def give(self, node: MaNode, name: str, value: Any) -> None:
-        """Set the attribute *name* a person, or a tool, gave *node* to a number, a string or
-        three numbers; one it has not is added.
+    @property
+    def trying(self) -> bool:
+        """Whether what is said now is heard alone (:meth:`trial`)."""
+        return self._trial is not None
+
+    @contextmanager
+    def trial(self) -> Iterator[Dict[Tuple[MaNode, str], Tuple[Any, ...]]]:
+        """Hear what :meth:`put` and :meth:`give` are told meanwhile, ``{(node, plug): what it
+        would hold}``, and set none of it."""
+        held, self._trial = self._trial, {}
+        try:
+            yield self._trial
+        finally:
+            self._trial = held
+
+    def about(self, node: MaNode, name: str) -> Dict[str, Any]:
+        """What is said of the attribute *name* a person gave *node*, beside its value, as
+        :meth:`give` takes it: its ``label``, ``default``, limits (``min``, ``max``,
+        ``soft_min``, ``soft_max``), its choices (``items``: ``[(number, word), ...]``),
+        whether three numbers are a ``color``, what is written of it (``description``, ``choices``:
+        :attr:`BESIDE`), for one no key goes on, whether the channel box shows it
+        (``keying``: :attr:`KEYING`), and ``locked`` for one no one may set; of one of the node's own
+        type that alone. Only what is said."""
+        row = node.added.get(name)
+        if row is None:
+            return {"locked": True} if node.flags.get(name, {}).get("lock") else {}
+        said = dict(row[6]) if len(row) > 6 and row[6] else {}
+        kids = [node.added[kid] for kid in self.children_of(node, name) if kid in node.added]
+        if kids:
+            said.update(kids[0][6] if len(kids[0]) > 6 and kids[0][6] else {}, **({"label": said["label"]} if "label" in said else {}))
+            if any(kid[4] for kid in kids):
+                said["default"] = [float(kid[4] or 0.0) for kid in kids]
+        elif row[4]:
+            said["default"] = row[4]
+        if row[1] == "enum":
+            said = {word: said[word] for word in ("label", "default") if word in said}
+            said["items"] = sorted((int(number), word) for number, word in (row[5] or {}).items())
+        elif row[1] == "Boolean":
+            said = {word: said[word] for word in ("label", "default") if word in said}
+        said.update(self.beside(node, name))
+        if not str(row[1]).startswith("t:"):
+            plug = next(iter(self.children_of(node, name)), name)
+            flags = {**node.flags.get(name, {}), **node.flags.get(plug, {})}
+            if not flags.get("keyable", "k" in node.added.get(plug, row)[2]):
+                said["keying"] = self.KEYING[0 if flags.get("channelBox") else 1]
+        if node.flags.get(name, {}).get("lock"):
+            said["locked"] = True
+        return said
+
+    def beside(self, node: MaNode, name: str) -> Dict[str, str]:
+        """What the texts beside the attribute *name* of *node* say of it, by the words of
+        :attr:`BESIDE`: of its choices only where it has some, a row of five each. Whatever else
+        is so called is an attribute of its own."""
+        out = {word: str(node.values.get(f"{name}{end}") or "") for word, end in self.BESIDE.items() if (node.added.get(f"{name}{end}") or ("", ""))[1] == "t:String"}
+        if "choices" in out:
+            try:
+                rows = json.loads(out["choices"])
+            except ValueError:
+                rows = None
+            if (node.added.get(name) or ("", ""))[1] != "enum" or not isinstance(rows, list) or not all(isinstance(row, list) and len(row) == 5 for row in rows):
+                del out["choices"]
+        return out
+
+    #: What ends the name of a text about another attribute of its node, as Maya keeps none of
+    #: its own: what a person wrote of it, and what another app says of its choices beyond
+    #: their words, in that app's own form.
+    BESIDE = {"description": "_description", "choices": "_choices"}
+    #: How Maya lists an attribute it keeps no keys on: shown in the channel box, or not.
+    KEYING = ("shown", "hidden")
+
+    @staticmethod
+    def choice(word: Any) -> str:
+        """*word* as a choice of Maya's may be called: ``:`` and ``=`` set its choices apart."""
+        return re.sub("[:=]", " ", str(word))
+
+    @classmethod
+    def _about(cls, about: Mapping[str, Any]) -> Tuple[str, str]:
+        """``(the flags that name an attribute, those that bound it)`` as ``addAttr`` says
+        *about* (:meth:`about`)."""
+        bounds = "".join(
+            f" {flag} {cls.word(float(about[word]))}"
+            for word, flag in (("default", "-dv"), ("min", "-min"), ("max", "-max"), ("soft_min", "-smn"), ("soft_max", "-smx"))
+            if isinstance(about.get(word), (int, float))
+        )
+        label = str(about.get("label") or "")
+        return f" -nn {cls.quoted(label)}" if label else "", bounds
+
+    def give(self, node: MaNode, name: str, value: Any, about: Optional[Mapping[str, Any]] = None) -> None:
+        """Set the attribute *name* a person, or a tool, gave *node* to a number, a string,
+        three numbers, or a row of any other count (:meth:`give_array`); one it has not is
+        added, as what is said *about* it has it (:meth:`about`).
 
         Raises:
             ValueError: It has one, of another kind, or a number is none a file can state.
@@ -821,17 +1359,53 @@ class MaText:
         text, three = isinstance(value, str), isinstance(value, (list, tuple))
         if not text and not all(map(math.isfinite, value if three else (value,))):
             raise ValueError(f"{value} is no number a file can state")
-        row, flags = self.row(node, name), ""
+        switched = three and not (about or {}).get("color") and all(isinstance(v, int) for v in value)  # or whole
+        if three and (len(value) != 3 or switched and self.lacks(node, name)):
+            self.give_array(node, name, value)
+            return
+        row, flags = None if self.lacks(node, name) else self.row(node, name), ""
+        if row is None and self._trial is not None:
+            self._trial[node, name] = value if three else (value,)  # heard, and not added
+            return
+        declared = row or self.types.rows(node.type).get(name)
+        if declared is not None and declared[1] == "enum" and text:  # a choice by its word, as a reader gives one
+            fields = declared[5] if len(declared) > 5 and declared[5] else {}
+            index = next((int(key) for key, word in fields.items() if word == value), None)
+            if index is None:
+                raise ValueError(f"{value!r} is none of its choices ({', '.join(fields.values())})")
+            if row is None:  # Arnold's
+                choices = ":".join(f"{word}={key}" for key, word in sorted(fields.items(), key=lambda field: int(field[0])))
+                self.say(node, f'addAttr -ci true -k true -sn "{declared[0]}" -ln "{name}" -at "enum" -en "{choices}"')
+            self.put(node, name, index)
+            return
         if row is None:
-            said, flags = f'addAttr -ci true -k true -sn "{name}" -ln "{name}"', "-k on"
+            short = (self.types.rows(node.type).get(name) or (name,))[0]
+            about = about or {}
+            label, bounds = self._about(about)
+            keying = "" if text else about.get("keying")
+            added = "addAttr -ci true" if keying else "addAttr -ci true -k true"
+            said, flags = f'{added} -sn "{short}" -ln "{name}"{label}', "" if keying else "-k on"
+            if keying == self.KEYING[0] and not three:
+                flags = "-cb on"
             if text:
                 self.say(node, f'{said} -dt "string"')
             elif three:
-                self.say(node, f'{said} -at "double3" -nc 3')
-                self.say(node, *(f'addAttr -ci true -k true -sn "{name}{x}" -ln "{name}{x}" -at "double" -p "{name}"' for x in "XYZ"))
+                color = bool(about.get("color"))
+                slots, whole, one = ("RGB", ' -uac -at "float3"', "float") if color else (self.SLOTS, ' -at "double3"', "double")
+                rests = about.get("default") or (0.0, 0.0, 0.0)
+                self.say(node, f"{said}{whole} -nc 3")
+                for x, rest in zip(slots, rests):
+                    begins = f" -dv {self.word(float(rest))}" if rest else ""
+                    self.say(node, f'{added} -sn "{name}{x}" -ln "{name}{x}"{begins}{bounds} -at "{one}" -p "{name}"')
+                if keying == self.KEYING[0]:  # each is shown by itself
+                    self.say(node, *(f'setAttr -cb on ".{name}{x}"' for x in slots))
+            elif about.get("items") and not isinstance(value, float):
+                choices = ":".join(f"{self.choice(word)}={int(number)}" for number, word in about["items"])
+                rest = f" -dv {int(about['default'])}" if about.get("default") else ""
+                self.say(node, f'{said}{rest} -en {self.quoted(choices)} -at "enum"')
             else:
                 kind = "bool" if isinstance(value, bool) else "double" if isinstance(value, float) else "long"
-                self.say(node, f'{said} -at "{kind}"')
+                self.say(node, f'{said}{bounds} -at "{kind}"')
         elif text != (row[1] == "t:String") or three != (len(self.children_of(node, name)) == 3):
             raise ValueError(f"it is a {str(row[1]).split(':')[-1]} here")
         if text:
@@ -840,6 +1414,128 @@ class MaText:
             self.put(node, name, *map(float, value), kind="double3", flags=flags)
         else:
             self.put(node, name, value if isinstance(value, float) else int(value), flags=flags)
+        for word, end in self.BESIDE.items():
+            if (about or {}).get(word):
+                self.give(node, f"{name}{end}", str(about[word]))
+
+    def give_color(self, node: MaNode, name: str) -> None:
+        """Add the color *name* to *node* where it has none: one a shader is wired into."""
+        if self.lacks(node, name):
+            said = f'addAttr -ci true -sn "{name}" -ln "{name}"'
+            self.say(node, f'{said} -uac -at "float3" -nc 3', *(f'addAttr -ci true -sn "{name}{x}" -ln "{name}{x}" -at "float" -p "{name}"' for x in "RGB"))
+
+    def give_array(self, node: MaNode, name: str, values: Sequence[float]) -> None:
+        """Set the attribute *name* a person, or a tool, gave *node* to a row of numbers, one
+        of its points each; one it has not is added (:meth:`array_of` reads it). Whole
+        numbers alone are kept so, and so are switches: of those Maya has no array, so
+        each is a part from the start (:meth:`give_row`)."""
+        whole = bool(values) and all(isinstance(value, int) for value in values)
+        kind = "Int32Array" if whole else "doubleArray"
+        if (self.row(node, name) or ("", ""))[1] == self.ROW:
+            for part, value in zip(self.children_of(node, name), values):
+                self.put(node, part, value)
+            return
+        if self.lacks(node, name):
+            if whole and all(isinstance(value, bool) for value in values) and self.give_row(node, name, values):
+                return
+            self.say(node, f'addAttr -ci true -sn "{name}" -ln "{name}" -dt "{kind}"')
+        self.put(node, name, len(values), *map(int if whole else float, values), kind=kind)
+
+    @classmethod
+    def parts_of(cls, name: str, count: int, color: bool = False) -> List[str]:
+        """What the parts of the attribute *name*, one property of *count* numbers, are called."""
+        return [f"{name}{part}" for part in (("RGB" if color else cls.SLOTS) if count == 3 else range(count))]
+
+    def part_of(self, node: MaNode, channel: str) -> str:
+        """The plug of *node* that *channel* names: an attribute, or a part of a vector or a
+        row by its place in it (``tint[1]``), which can be keyed from here on (:meth:`give_row`);
+        ``""`` where the node has none such."""
+        attr, _, at = channel.partition("[")
+        if not at:
+            return attr if self.row(node, attr) is not None else ""
+        self.give_row(node, attr)
+        return dict(enumerate(self.children_of(node, attr))).get(int(at[:-1]), "")
+
+    def give_row(self, node: MaNode, name: str, values: Sequence[float] = ()) -> bool:
+        """Restate the row of numbers *name* of *node* (:meth:`give_array`) as one whose parts
+        can be keyed and driven (:attr:`ROW`), each at what it holds; or add it so, holding
+        *values*. ``False``, and nothing is changed, where it is no such row or the node has
+        another attribute by a part's name."""
+        held = values or (self.array_of(node, name) if name in node.added else None)
+        parts = self.parts_of(name, len(held or ()))
+        if not held or any(self.long(node, part) for part in parts):
+            return False
+        kind = next((said for said, one in (("bool", bool), ("long", int)) if all(isinstance(value, one) for value in held)), "double")
+        if not values:
+            self.forget(node, name)
+        added = "addAttr -ci true -k true"
+        self.say(
+            node, f'{added} -sn "{name}" -ln "{name}" -at "compound" -nc {len(held)}',
+            *(f'{added} -sn "{part}" -ln "{part}" -at "{kind}" -p "{name}"' for part in parts),
+        )  # fmt: skip
+        for part, value in zip(parts, held):
+            self.put(node, part, value, flags="-k on")
+        node.added[name][1] = self.ROW
+        return True
+
+    @staticmethod
+    def array_of(node: MaNode, name: str) -> Optional[List[float]]:
+        """The row of numbers the file states for *node*'s attribute *name*, or ``None``."""
+        held = node.values.get(name)
+        kinds = {"doubleArray": float, "Int32Array": int}
+        if not (isinstance(held, tuple) and len(held) == 2 and held[0] in kinds):
+            return None
+        return [kinds[held[0]](word) for word in held[1][1:]]
+
+    def link(self, node: MaNode, name: str, to: Mapping[int, MaNode], many: bool = False) -> None:
+        """Link *node* to the nodes *to* by the attribute *name* of the kind ``message``,
+        which each one's ``message`` is wired into: ``{0: the node}``, or ``{place: a node}``
+        of a link that takes *many*. One it has not is added; what it linked before, it no
+        longer does.
+
+        Raises:
+            ValueError: It has the attribute, of another kind or for another count; or more
+                than one node is given to a link that takes one.
+        """
+        row = self.row(node, name)
+        if row is None:
+            self.say(node, f'addAttr -s false -ci true{" -m" if many else ""} -sn "{name}" -ln "{name}" -at "message"')
+        elif row[1] != "message":
+            raise ValueError(f"it is a {str(row[1]).split(':')[-1]} here")
+        elif many != ("a" in row[2]):
+            raise ValueError(f"it takes {'one' if many else 'many'} here")
+        if not many and set(to) - {0}:
+            raise ValueError("a link that takes one is given one")
+        self.unwire([(node, plug) for plug in node.sources if plug.partition("[")[0] == name])
+        for place in sorted(to):
+            self.wire(to[place], "msg", node, f"{name}[{place}]" if many else name)
+
+    #: How far, a share of it, what single precision holds of a number may be from it, in whatever unit it
+    #: was held: half a step. Wider, one number in eight that nobody typed was taken for one that was.
+    SINGLE = 2.0**-24
+
+    @classmethod
+    def typed(cls, value: float) -> float:
+        """*value* as a person types it, where an app of single precision held it: the number of
+        six digits, all such an app is sure of, that it is (:attr:`SINGLE`; 2.9 for 2.9000000283),
+        else *value*."""
+        plain = float(f"{value:.6g}")
+        return plain if abs(plain - value) <= cls.SINGLE * abs(value) else float(value)
+
+    def number(self, value: Any) -> Any:
+        """*value* as this file is told it: as it was typed (:meth:`typed`) where what tells it is an app
+        of single precision (:attr:`single`)."""
+        return self.typed(value) if self.single and isinstance(value, float) and value % 1.0 else value
+
+    def _numbers(self, node: MaNode, plug: str, numbers: Sequence[Any]) -> List[Any]:
+        """*numbers* as this file is told them of *node*'s *plug* (:meth:`number`), those Maya itself starts it
+        at to their last digit: at 1.41732, and not at its 1.4173200000000001, a camera is at no default."""
+        said = [self.number(value) for value in numbers]
+        if said != list(numbers):
+            own = (self.row(node, self.long(node, plug) or plug) or (None,) * 5)[4]
+            own = own if isinstance(own, (list, tuple)) else [own] * len(said)
+            said = [value if value == made else told for value, made, told in zip(numbers, own, said)] if len(own) == len(said) else said
+        return said
 
     @staticmethod
     def word(value: Any) -> str:
@@ -864,17 +1560,24 @@ class MaText:
 
     #: How many numbers of a long run one statement, and one line of it, holds.
     RUN, LINE = 4096, 32
+    #: The start of a statement of a run, its plug before and after the elements it is of.
+    RUN_OF = re.compile(r'\s*setAttr[^"]*"\.([^"]+?)\[\d+(?::\d+)?\]([^"\[\]]*)"')
 
     def run(self, node: MaNode, plug: str, words: Sequence[str], width: int = 1, kind: str = "", sized: bool = True) -> None:
         """State a whole array of *node*: *words* are its elements in order, *width* each.
         *plug* names it as a file does, with ``[]`` where the elements go (``vt[]``,
-        ``wl[].w``). Nothing of it is read back but as a run (:attr:`MaNode.bulk`)."""
+        ``wl[].w``). Nothing of it is read back but as a run (:attr:`MaNode.bulk`). One
+        stated already is stated anew in its place: Maya takes no point of a mesh past its
+        faces."""
         head, _bracket, tail = plug.partition("[]")
         count, step = len(words) // width, max(self.RUN // width, 1)
         name = self.canon(node, f"{head}[0]{tail}")
         if name is None:
             raise ValueError(f"a {node.type} has no {plug}")
+        self.touch(node)
         held = node.bulk.setdefault("[*]".join(name.rsplit("[0]", 1)), [])
+        past = self._unrun(node, name) if held else []
+        held.clear()
         for first in range(0, count, step):
             last = min(first + step, count) - 1
             part = words[first * width : (last + 1) * width]
@@ -884,9 +1587,26 @@ class MaText:
             node.text.append(f'\tsetAttr{size} ".{head}{where}{tail}"{kind and f" -type {self.quoted(kind)}"}')
             node.text += ["\n\t\t" + " ".join(part[i : i + self.LINE]) for i in range(0, len(part), self.LINE)]
             node.text.append(";\n")
+        node.text += past
+
+    def _unrun(self, node: MaNode, name: str) -> List[str]:
+        """Take back what is stated of the runs of *node* whose first element is *name*, and
+        what is stated past the first of them, which is returned."""
+        text, node.text, kept, within = node.text, [], None, False
+        for part in text:
+            if not within:
+                said = self.RUN_OF.match(part)
+                within = said is not None and self.canon(node, f"{said[1]}[0]{said[2]}") == name
+                kept = [] if within and kept is None else kept
+                if not within:
+                    (node.text if kept is None else kept).append(part)
+            within = within and not part.endswith(";\n")
+        return kept or []
 
     def wire(self, source: MaNode, out: str, target: MaNode, into: str, words: str = "", way: Sequence[int] = (), to: Sequence[int] = ()) -> None:
-        """Connect two plugs, each named as a file names it.
+        """Connect two plugs, each named as a file names it. A list's next free place is
+        *into* it with ``-na`` where its places do not count (a set's members), and is
+        ``name[#]`` where they do: Maya refuses the flag there, so the wire names its number.
 
         Parameters:
             words: The flags of the ``connectAttr`` (``-na``: the array's next free place).
@@ -896,9 +1616,14 @@ class MaText:
         Raises:
             ValueError: A node has no such plug.
         """
+        if into.endswith("[#]"):
+            into = f"{into[:-3]}[{self._free.get((target.id, self.canon(target, into[:-3])), 0)}]"
         wire = MaWire(tuple(way) or (source.id,), out, tuple(to) or (target.id,), into, f" {words}" if words else "")
         if not self.join(wire):
             raise ValueError(f"{source.type}.{out} to {target.type}.{into}: no such plug")
+
+    #: The plugs a node has one of for each way down to it, named without a number for the way.
+    OF_ITS_WAY = frozenset(("worldMatrix", "worldInverseMatrix", "parentMatrix", "parentInverseMatrix"))
 
     def join(self, wire: MaWire) -> bool:
         """Make *wire*; whether both its ends are there."""
@@ -906,10 +1631,14 @@ class MaText:
         for way, attr in ((wire.source, wire.out), (wire.target, wire.into)):
             node = self.nodes[way[-1]]
             plug = self.canon(node, attr)
-            if plug is None and node.type not in self.types:
+            if plug is None and (node.type not in self.types or not self.valued):
                 plug = attr  # a plug-in's node this table has not: wired under the name the file gives
             if not plug:
                 return False
+            if way is wire.source and attr is wire.out and plug in self.OF_ITS_WAY:  # an instance's: of the way it is named by
+                ways = self.chains(node.id)
+                if len(ways) > 1 and list(way) in ways:
+                    plug = f"{plug}[{ways.index(list(way))}]"
             ends.append((node.id, plug))
         source, target = ends
         if wire.words and re.search(r"-(na|nextAvailable)\b", wire.words):
@@ -919,14 +1648,13 @@ class MaText:
             self._free[target[0], array] = max(self._free.get((target[0], array), 0), int(index) + 1)
         self.connect(source, target)
         self._wired += 1
-        self._wires[self._wired], self._ends[self._wired] = wire, (source, target)
-        for uid in {*wire.source, *wire.target}:
-            self._met.setdefault(uid, set()).add(self._wired)
+        self._stand(self._wired, wire, source, target)
         return True
 
     def hang(self, node: MaNode, above: Optional[MaNode], way: Optional[Sequence[int]] = None) -> None:
         """Hang *node* under *above* (``None``: at the root) too, an instance; given the *way*
         down to it, in place of where that has it. It stays as it is stated."""
+        self.touch(node)
         if way is not None:
             if len(way) > 1:
                 node.parents.remove(way[-2])
@@ -943,20 +1671,101 @@ class MaText:
         if known is not None and way is None and above is not None:  # one more way down than it had
             self._ways[node.id] = known + [up + [node.id] for up in self.chains(above.id)]
 
+    def slip(self, node: MaNode, was: MaNode, made: MaNode) -> None:
+        """Have *node*, which hangs under *was*, hang under *made* instead, one of the two right under
+        the other: at the place *was* has among its parents, by which its plugs that are one for each
+        way down are numbered, and with each wire that names a way down to it named by the new one."""
+        self.touch(node)
+        node.parents[node.parents.index(was.id)] = made.id
+        self.nodes[was.id].children.remove(node.id)
+        made.children.append(node.id)
+        self._moved(node.id)
+
+        def way(old: Tuple[int, ...]) -> Tuple[int, ...]:
+            if len(old) < 2 or old[-2:] != (was.id, node.id):
+                return old
+            return (*old[:-1], made.id, node.id) if made.parents == [was.id] else (*old[:-2], node.id)
+
+        for place in self._meeting((node.id,)):
+            wire, (source, target) = self._wires[place], self._ends[place]
+            named = wire._replace(source=way(wire.source), target=way(wire.target))
+            if named != wire:
+                self._cut(place)
+                self._stand(place, named, source, target)
+        self._wires = dict(sorted(self._wires.items()))
+
     def _moved(self, uid: int) -> None:
         """Forget the ways down to the node *uid* and to what hangs under it."""
+        self._tails.clear()
         under = [uid]
         while under:
             uid = under.pop()
             self._ways.pop(uid, None)
             under += self.nodes[uid].children
 
+    def hand(self, node: MaNode, name: str, to: MaNode, called: str, label: str = "", share: bool = False) -> None:
+        """Have the node *to* hold as *called* (its nice name *label*) what *node* holds as its attribute
+        *name*: what the file says of it, what sets it and what reads it. One *to* has not is added, as
+        it is declared of *node*, which holds it no more; with *share* both do, and what reads it stays.
+        What *to* has by that name already is this from then on (:meth:`handed`)."""
+        names = self.handed(node, name, to, called)
+        for was, now in names.items():
+            if self.lacks(to, now):
+                row = self.row(node, was)
+                self.say(to, self._declared(row, now, names.get(row[3]), label if was == name else ""))
+        for was, now in names.items():  # once a vector has its parts
+            says = re.compile(rf'(\s*setAttr\b[^"]*"\.)(?:{was}|{re.escape(self.row(node, was)[0])})(?=["\[.])')
+            for statement in [statement for statement in node.text if says.match(statement)]:
+                self.say(to, says.sub(rf"\g<1>{now}", statement).strip().rstrip(";"))
+        for plug, end in [(plug, end) for plug, end in node.sources.items() if self._begins(plug) in names]:
+            self.unwire([] if share else [(node, plug)])
+            self.wire(self.nodes[end[0]], end[1], to, names[self._begins(plug)] + plug[len(self._begins(plug)) :])
+        for plug, ends in [(plug, list(ends)) for plug, ends in node.outs.items() if self._begins(plug) in names and not share]:
+            for uid, into in ends:
+                self.unwire([(self.nodes[uid], into)])
+                self.wire(to, names[self._begins(plug)] + plug[len(self._begins(plug)) :], self.nodes[uid], into)
+        for was in () if share else names:
+            self._unsay(node, was)
+
+    def handed(self, node: MaNode, name: str, to: MaNode, called: str) -> Dict[str, str]:
+        """``{an attribute of *node*: what *to* has it as}`` once *to* holds its *name* as *called*
+        (:meth:`hand`): that, the texts about it, its parts."""
+        kids, theirs = self.children_of(node, name), None if self.lacks(to, called) else self.types.children(to.type).get(called)
+        names = {name: called, **{f"{name}{end}": f"{called}{end}" for end in self.BESIDE.values() if f"{name}{end}" in node.added}}
+        return {**names, **dict(zip(kids, theirs or [f"{called}{kid[len(name) :] if kid.startswith(name) else at}" for at, kid in enumerate(kids)]))}
+
+    @staticmethod
+    def _begins(plug: str) -> str:
+        """The attribute a canonical *plug* begins with, its index off."""
+        return plug.split(".", 1)[0].split("[", 1)[0]
+
+    def _declared(self, row: Sequence[Any], name: str, above: Optional[str], label: str) -> str:
+        """The statement that adds an attribute called *name*, one of those of *above*, as *row* declares it."""
+        kind, (fields, about) = str(row[1]), [*row[5:7], None, None][:2]
+        about = {**(about or {}), "label": label}
+        if row[4] and not isinstance(row[4], (list, tuple, str)):
+            about["default"] = row[4]
+        if kind == "angle":  # Maya writes these as it holds them
+            about = {word: math.radians(value) if isinstance(value, (int, float)) and word != "color" else value for word, value in about.items()}
+        said, bounds = self._about(about)
+        made = f'-dt "{kind[2:].lower() if kind == "t:String" else kind[2:]}"' if kind.startswith("t:") else f'-at "{next(word for word, held in _Reader.KIND.items() if held == kind)}"'
+        if kind == "enum":
+            made += " -en " + self.quoted(":".join(f"{word}={number}" for number, word in sorted((fields or {}).items(), key=lambda field: int(field[0]))))
+        kids = f" -nc {kind[0]}" if kind[:1].isdigit() else ""
+        flags = "".join(f" {flag} true" if flag != "-m" else " -m" for letter, flag in (("k", "-k"), ("a", "-m"), ("h", "-h")) if letter in row[2])
+        color = " -uac" if about.get("color") else ""
+        return f'addAttr -ci true{flags} -sn "{name}" -ln "{name}"{said}{bounds}{color} {made}{kids}' + (f' -p "{above}"' if above else "")
+
     def forget(self, node: MaNode, name: str) -> None:
         """Take the attribute *name* something gave *node* off it."""
         attr = self.long(node, name)
-        if attr not in node.added:
-            return
-        short = node.added[attr][0]
+        if attr in node.added:
+            self._unsay(node, attr)
+
+    def _unsay(self, node: MaNode, attr: str) -> None:
+        """Take what is said of *node*'s attribute *attr* off it, and that itself where something gave it."""
+        self.touch(node)
+        short = self.row(node, attr)[0]
 
         def of(plug: str) -> bool:
             return plug.split(".", 1)[0].split("[", 1)[0] == attr
@@ -967,7 +1776,7 @@ class MaText:
         for held in (node.values, node.flags, node.sizes, node.bulk):
             for plug in [plug for plug in held if of(plug)]:
                 del held[plug]
-        del node.added[attr]
+        node.added.pop(attr, None)
         says = re.compile(rf'-ln "{attr}"|"\.({attr}|{re.escape(short)})["\[.]')
         node.text = [statement for statement in node.text if not says.search(statement)]
 
@@ -987,7 +1796,8 @@ class _Reader:
     }  # fmt: skip
     KIND = {
         "double": "Double", "float": "Float", "long": "Int", "short": "Short", "byte": "Byte", "bool": "Boolean", "char": "Char",
-        "doubleAngle": "angle", "doubleLinear": "distance", "double3": "3Double", "float3": "3Float", "long3": "3Int", "short3": "3Short",
+        "doubleAngle": "angle", "floatAngle": "angle", "doubleLinear": "distance", "floatLinear": "distance",
+        "double3": "3Double", "float3": "3Float", "long3": "3Int", "short3": "3Short",
         "double2": "2Double", "float2": "2Float", "long2": "2Int", "short2": "2Short", "reflectance": "3Float", "spectrum": "3Float",
         "enum": "enum", "message": "message", "compound": "compound", "matrix": "matrix", "fltMatrix": "matrix", "time": "time",
     }  # fmt: skip
@@ -995,14 +1805,22 @@ class _Reader:
     def __init__(self, scene: MaText, prefix: str, path: str):
         self.scene, self.path, self.prefix = scene, path, prefix
         self.at: Optional[MaNode] = None
+        #: Whether the node last named is read: one of a type a part of a file leaves out
+        #: (``MaText.load``'s *only*) is not, nor any statement of it.
+        self.kept = True
         self.edits = MaEdits(self)
+
+    #: What a file states after its wires, of nodes it names: light links, and metadata with the structures it is of.
+    CLOSING = frozenset(("relationship", "dataStructure", "applyMetadata"))
 
     def keep(self, verb: str, statement: str) -> None:
         """Hold *statement* with what it is of, so it can be written again as it stands."""
-        if verb in ("setAttr", "addAttr", "lockNode") and self.at is not None:
+        if self.at is not None and (verb in ("setAttr", "addAttr", "lockNode") or verb == "instanceable" and not self.scene.valued):
             self.at.text.append(statement)
         elif verb == "requires" and statement not in self.scene.head:
             self.scene.head.append(statement)
+        elif verb in self.CLOSING and not self.scene.valued:
+            self.scene.closing.append(statement)
 
     def named(self, name: str) -> str:
         """*name* (or a path) as this file's names stand in the scene."""
@@ -1054,6 +1872,10 @@ class _Reader:
     # ---------------------------------------------------------- the statements
     def do_createNode(self, tokens) -> None:
         held, rest = self.flags(tokens, {"-n": 1, "-name": 1, "-p": 1, "-parent": 1})
+        self.kept = self.scene._only is None or rest[0][0] in self.scene._only
+        if not self.kept:
+            self.at = None
+            return
         above = held.get("-p") or held.get("-parent")
         parent = self.one(above) if above else None
         name = held.get("-n") or held.get("-name") or rest[0][0]
@@ -1075,14 +1897,15 @@ class _Reader:
         if words:
             hits = self.scene.find(words[-1].lstrip(":"))
             self.at = hits[0] if hits else self.one(words[-1])
+            self.kept = self.at is not None
             if self.at is not None:
                 self.at.units = self.scene.units
 
     def do_lockNode(self, tokens) -> None:
         held, rest = self.flags(tokens, {"-l": 1, "-lock": 1, "-lu": 1, "-lockUnpublished": 1})
         node = self.one(rest[0][0]) if rest else self.at
-        if node is not None:
-            node.locked = held.get("-l", held.get("-lock", "on")) in MaText.TRUE
+        if node is not None:  # Maya writes the flag as a number (``lockNode -l 1``)
+            node.locked = bool(self._number(held.get("-l", held.get("-lock", "on"))))
 
     def do_currentUnit(self, tokens) -> None:
         held, _rest = self.flags(tokens, {"-l": 1, "-linear": 1, "-a": 1, "-angle": 1, "-t": 1, "-time": 1})
@@ -1109,6 +1932,9 @@ class _Reader:
         kind = of("-at", "-attributeType")
         data = of("-dt", "-dataType")
         kind = self.KIND.get(kind, kind) if kind else {"string": "t:String", "matrix": "matrix"}.get(data) or self.KIND.get(data) or f"t:{data}"
+        # As the table keeps them, in centimeters and degrees: Maya writes them as it holds them,
+        # whatever the file is stated in, an angle's in radians.
+        number = (lambda said: math.degrees(float(said))) if kind == "angle" else float
         default = of("-dv", "-defaultValue")
         fields = None
         if kind == "enum":
@@ -1121,10 +1947,15 @@ class _Reader:
         flags = ("k" if of("-k", "-keyable") in MaText.TRUE else "") + ("a" if "-m" in held or "-multi" in held else "") + "rw"
         flags += "h" if of("-h", "-hidden") in MaText.TRUE else ""
         flags += "n" if of("-s", "-storable") in MaText.FALSE else ""  # its value is in no file: a plug-in's own note
-        row = [of("-sn", "-shortName") or name, kind, flags, of("-p", "-parent"), float(default) if default is not None else (0.0 if kind not in ("compound",) and not str(kind).startswith("t:") else None)]
+        row = [of("-sn", "-shortName") or name, kind, flags, of("-p", "-parent"), number(default) if default is not None else (0.0 if kind not in ("compound",) and not str(kind).startswith("t:") else None)]
         if row[3]:
             row[3] = self.scene.long(self.at, row[3]) or row[3]
-        limits = {k: float(v) for k, v in (("min", of("-min", "-minValue")), ("max", of("-max", "-maxValue"))) if v is not None}
+        ends = (("min", "-min", "-minValue"), ("max", "-max", "-maxValue"), ("soft_min", "-smn", "-softMinValue"), ("soft_max", "-smx", "-softMaxValue"))
+        limits: Dict[str, Any] = {word: number(of(*named)) for word, *named in ends if of(*named) is not None}
+        if of("-nn", "-niceName"):
+            limits["label"] = of("-nn", "-niceName")
+        if of("-uac", "-usedAsColor"):
+            limits["color"] = True
         if fields is not None or limits:
             row.append(fields)
         if limits:
@@ -1137,13 +1968,13 @@ class _Reader:
         if not rest:
             return
         text = rest[0][0]
-        node = self.at if text.startswith(".") else self.one(text.partition(".")[0])
-        if node is None:
-            return
-        steps = MaText.STEP.findall(text.partition(".")[2])
-        plug = self.scene.canon(node, text.partition(".")[2])
+        path, _dot, named = text.partition(".")
+        node = self.one(path) if path else self.at
+        plug = self.scene.canon(node, named) if node is not None else None
         if plug is None:
+            self._astray("setAttr", text, node)
             return
+        steps = MaText.STEP.findall(named)
         states = {
             word: held[flag] in MaText.TRUE
             for word, flags in (("lock", ("-l", "-lock")), ("keyable", ("-k", "-keyable")), ("channelBox", ("-cb", "-channelBox")))
@@ -1193,7 +2024,7 @@ class _Reader:
         if text in MaText.FALSE:
             return False
         try:
-            return float(text)
+            return MaText.real(text)
         except ValueError:
             return text
 
@@ -1208,7 +2039,7 @@ class _Reader:
             words = [v for v, _q in values]
             if words and words[0] == "xform":
                 return ("xform", tuple(words[1:]))
-            return [float(v) for v in words[:16]]
+            return [MaText.real(v) for v in words[:16]]
         if kind in (None, "double2", "float2", "long2", "short2", "double3", "float3", "long3", "short3", "double4"):
             read = tuple(self._number(v) for v, _q in values)
             return read[0] if len(read) == 1 else read
@@ -1220,8 +2051,22 @@ class _Reader:
             return
         source, target = self.end(rest[0][0]), self.end(rest[1][0])
         if source and target:
-            words = "".join(f" {flag}" if value is True else f' {flag} "{value}"' for flag, value in held.items())
-            self.scene.join(MaWire(*source, *target, words))
+            # Maya refuses the whole wire where the word of a lock is quoted.
+            said = {flag: MaText.quoted(value) if flag in ("-rd", "-referenceDest") else value for flag, value in held.items() if value is not True}
+            words = "".join(f" {flag} {said[flag]}" if flag in said else f" {flag}" for flag in held)
+            if self.scene.join(MaWire(*source, *target, words)):
+                return
+        for (text, _quoted), end in zip(rest, (source, target)):
+            node = self.scene.nodes[end[0][-1]] if end else None
+            if node is None or self.scene.canon(node, end[1]) is None:
+                self._astray("connectAttr", text, node)
+
+    def _astray(self, verb: str, plug: str, node: Optional[MaNode]) -> None:
+        """Note that *verb* names a *plug* its *node*, or none that is read, has (:attr:`MaText.astray`): not of a node
+        every scene has, nor of a type only a plug-in declares."""
+        path, _dot, attr = plug.partition(".")
+        if node is None and path and not path.startswith(":") or node is not None and not node.default and node.type in self.scene.types:
+            self.scene.astray.setdefault(f"{self.named(path) if path else node.name}.{attr}", verb)
 
     def do_disconnectAttr(self, tokens) -> None:
         _held, rest = self.flags(tokens, {})
@@ -1263,16 +2108,18 @@ class _Reader:
             self.scene.unloaded.setdefault(node, held.get("-dr") in ("1", "on", "yes", "true"))
         if not ({"-r", "-reference"} & held.keys()) or self.scene.unloaded.get(node):
             return
-        path = self.file(rest[0][0])
+        stated = rest[-1][0]  # after its flags, of which ``-shd "displayLayers"`` may come more than once
+        path = self.file(stated)
         if path is None:
-            self.scene.missing.append(rest[0][0])
+            self.scene.missing.append(stated)
             return
         space, before = (held.get("-ns") or held.get("-namespace") or "").strip(":"), held.get("-rpr")
-        units = self.scene.units
+        units, held = self.scene.units, set(self.scene.roots)
         try:
             self.scene.read(path, self.prefix + (f"{space}:" if space else f"{before}_" if before and before != ":" else ""))
         finally:
             self.scene.units = units  # the other file's numbers are in its own
+            self.edits.brought[node] = [uid for uid in self.scene.roots if uid not in held]
 
     def file(self, stated: str) -> Optional[str]:
         """The ``.ma`` a file names, where it is: there, under this one's project, or beside

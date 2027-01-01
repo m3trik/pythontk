@@ -326,6 +326,13 @@ class Workspace(_WorkspaceInternal):
             ("sourceImages",), ("sourceimages", "textures"), default="sourceimages"
         )
 
+    def media_dir(self, source: str) -> str:
+        """Where the media of the scene file *source* that has no file of its own goes:
+        ``<source images>/<its name in [0-9A-Za-z_]>``, whichever application wrote the scene
+        and whichever reads it (nothing is created by asking)."""
+        stem = os.path.splitext(os.path.basename(os.fspath(source)))[0]
+        return os.path.join(self.source_images_dir, re.sub(r"[^0-9A-Za-z_]", "_", stem))
+
     # ------------------------------------------------------- project structure
     # The permanent-file tree mayatk and blendertk share. Every folder resolves
     # through the rules (never a name hard-coded at a call site), under Maya's
@@ -580,6 +587,17 @@ class Workspace(_WorkspaceInternal):
                 return None
             cur = nxt
         return None
+
+    @classmethod
+    def spelling(cls, path: str) -> Optional["Workspace"]:
+        """The project that what the file *path* says of other files is spelled from:
+        :meth:`find_containing`'s, and in a script run for another machine the one that holds
+        the file there (``RemotePaths.project_of``). To name files by alone: that one's
+        folders are not on this machine."""
+        from pythontk.file_utils.remote_paths import RemotePaths
+
+        root = RemotePaths.of_run().project_of(path)
+        return cls(root) if root else cls.find_containing(path)
 
     @classmethod
     def for_path(cls, path: str) -> Optional["Workspace"]:

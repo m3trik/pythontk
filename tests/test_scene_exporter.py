@@ -332,6 +332,26 @@ class TestRunLog(unittest.TestCase):
         self.assertIn("Export failed", content)
         self.assertIn(self.scene, content)
 
+    def test_a_run_that_lost_a_record_never_reads_as_a_plain_success(self):
+        """The box and the log's last line name it. Bug: a run whose file held
+        an earlier copy of a record closed as any other. Added: 2026-12-25"""
+        for lost in ([], ["shadows", "lightmaps"]):
+            with self.subTest(lost=lost), mock.patch.object(
+                type(self.exporter), "lost_records", lost
+            ):
+                self.exporter.export_path = os.path.join(self.out, "hero.fbx")
+                self.exporter._setup_file_logging()
+                self.exporter._log_result_box(["Path: hero.fbx"])
+                self.exporter._close_file_logging(True)
+                content = self._read_log().split("Path: hero.fbx")[-1]
+                before = self._read_log()
+                self.assertEqual("Records Left Out: shadows, lightmaps" in before, bool(lost))
+                self.assertEqual("EXPORTED WITHOUT SOME RECORDS" in before, bool(lost))
+                self.assertEqual(
+                    "Export succeeded without shadows, lightmaps" in content, bool(lost)
+                )
+        self.assertEqual(self._read_log().count("EXPORT SUCCESSFUL"), 1)
+
     def test_another_scene_of_the_same_name_keeps_its_own_log(self):
         first = self.exporter.log_file_path()
         self.scene = os.path.join(os.path.dirname(self.out), "shot2", "hero.ma")
@@ -969,10 +989,7 @@ class _Snapshot:
 class TestUsdMaterials(unittest.TestCase):
     """The ``materials`` record a USD write ships, written into its layer."""
 
-    PNG = bytes.fromhex(
-        "89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c489"
-        "0000000d4944415478da63fccfc0f01f0005050202b8bcf3ed0000000049454e44ae426082"
-    )
+    PNG = ptk.ImgUtils.encode_png(bytes((255, 255, 255, 255)), 1, 1)
 
     def setUp(self):
         from pythontk.file_utils.usd.layers import UsdLayers
@@ -1065,6 +1082,20 @@ class TestUsdMaterials(unittest.TestCase):
         material = UsdShade.Material(stage.GetPrimAtPath("/scene/mtl/painted"))
         source = material.ComputeSurfaceSource()[0].GetInput("diffuseColor").GetConnectedSource()[0]
         self.assertEqual(UsdShade.Shader(source).GetInput("file").Get().path, "./textures/" + name)
+
+    def test_a_map_already_beside_the_layer_under_another_name_is_no_failed_copy(self):
+        """The scene reads the delivery's own map through another path (a link
+        here, a mapped drive alike): there is nothing to copy, and no warning."""
+        path = self._layer()
+        os.makedirs(os.path.join(self.out, "deliver", "textures"))
+        os.link(self.albedo, os.path.join(self.out, "deliver", "textures", "albedo.png"))
+        exporter = self._exporter()
+        with mock.patch.object(exporter.logger, "warning") as warned:
+            written = exporter._state_usd_materials(
+                path, ("st",), lambda: ([{"sources": {"albedo.png": self.albedo}}], [], "")
+            )
+        self.assertEqual(written, {"painted": "/scene/mtl/painted"})
+        warned.assert_not_called()
 
     def test_a_write_that_left_no_layer_or_fails_is_no_failed_export(self):
         exporter = _Exporter()
@@ -1195,7 +1226,7 @@ class TestDeliver(unittest.TestCase):
 
 class TestUsdRecords(unittest.TestCase):
     """The records a USD delivery states on its one ``data_export`` prim: what
-    a reader applies from the carriers an FBX ships as nodes of their own."""
+    an FBX of the scene states, each shot's range added."""
 
     def _exporter(self):
         from pythontk.core_utils.engines.scene_export.scene_store import SceneStoreBase
@@ -1205,46 +1236,8 @@ class TestUsdRecords(unittest.TestCase):
 
         return _Bound()
 
-    def test_a_write_that_ships_no_carrier_states_no_node(self):
-        self.assertIsNone(self._exporter()._usd_records([]))
-
-    def test_each_channel_is_the_scenes_own_else_the_first_modules(self):
-        carriers = [
-            ("|data_export", True, {"audio": '{"a": 1}', "handoff": '{"own": true}', "lods": ""}),
-            ("|KIT:data_export", True, {"audio": '{"a": 2}', "lightmaps": '{"m": 1}'}),
-            ("|room|data_export", True, {"lightmaps": '{"m": 2}', "shadows": '{"s": 1}'}),
-        ]
-        self.assertEqual(
-            self._exporter()._usd_records(carriers),
-            {
-                "audio": '{"a": 1}',
-                "handoff": '{"own": true}',
-                "lightmaps": '{"m": 1}',
-                "shadows": '{"s": 1}',
-            },
-        )
-
-    def test_a_modules_note_never_describes_the_file(self):
-        carriers = [("|KIT:data_export", True, {"handoff": '{"module": true}', "audio": '{"a": 2}'})]
-        self.assertEqual(self._exporter()._usd_records(carriers), {"audio": '{"a": 2}'})
-
-    def test_a_carrier_under_a_parent_is_a_modules_by_its_place(self):
-        """A host that names every carrier alike (no namespaces) tells the
-        scene's own by where it stands."""
-        carriers = [
-            ("data_export", False, {"audio": '{"a": 2}'}),
-            ("data_export", True, {"audio": '{"a": 1}'}),
-        ]
-        self.assertEqual(self._exporter()._usd_records(carriers), {"audio": '{"a": 1}'})
-
-    def test_a_channel_that_is_a_number_is_left_and_said_once(self):
-        exporter = self._exporter()
-        carriers = [("data_export", True, {"audio": "{}", "weight_a": 0.5, "track": 2})]
-        with self.assertLogs(exporter.logger, level="WARNING") as logs:
-            records = exporter._usd_records(carriers)
-        self.assertEqual(records, {"audio": "{}"})
-        self.assertEqual(len(logs.output), 1, logs.output)
-        self.assertIn("2 numeric channel(s) of 'data_export'", logs.output[0])
+    def test_a_write_that_states_no_record_has_no_node(self):
+        self.assertIsNone(self._exporter()._usd_records({}))
 
     def test_what_a_usd_states_less_than_the_fbx_is_said(self):
         """Measured 2026-12-05 on a delivered course: its USD named 30 shots
@@ -1255,23 +1248,17 @@ class TestUsdRecords(unittest.TestCase):
         FBX's is (2026-12-07), so nothing of them is said."""
         exporter = self._exporter()
         note = HandoffRecord.block("fbx", ["animation"], left_out=["lods: kept"])
-        carriers = [
-            (
-                "data_export",
-                True,
-                {
-                    HandoffRecord.KEY: json.dumps(note),
-                    "animation": '{"version": 3, "fps": 30.0, "shots": [{"clip": "A"}, {"clip": "B"}]}',
-                    "lightmaps": '{"version": 4, "probe": {"map": "room_Probe.exr"}}',
-                    "render_effects": '{"version": 3, "tracks": [], "materials": '
-                    '[{"material": "led"}], "curves": [{"clip": "A", "target": "led", '
-                    '"channel": "emission", "keys": [[0.0, 0.0, "linear"]]}]}',
-                    "audio": "{}",
-                },
-            )
-        ]
+        stated = {
+            HandoffRecord.KEY: json.dumps(note),
+            "animation": '{"version": 3, "fps": 30.0, "shots": [{"clip": "A"}, {"clip": "B"}]}',
+            "lightmaps": '{"version": 4, "probe": {"map": "room_Probe.exr"}}',
+            "render_effects": '{"version": 3, "tracks": [], "materials": '
+            '[{"material": "led"}], "curves": [{"clip": "A", "target": "led", '
+            '"channel": "emission", "keys": [[0.0, 0.0, "linear"]]}]}',
+            "audio": "{}",
+        }
         with self.assertLogs(exporter.logger, level="WARNING") as logs:
-            records = exporter._usd_records(carriers)
+            records = exporter._usd_records(stated)
         # carried as they are
         self.assertEqual(
             sorted(records),
@@ -1292,7 +1279,7 @@ class TestUsdRecords(unittest.TestCase):
         exporter = self._exporter()
         effects = '{"version": 2, "tracks": [{"node": "Door"}]}'
         with self.assertNoLogs(exporter.logger, level="WARNING"):
-            exporter._usd_records([("data_export", True, {"render_effects": effects})])
+            exporter._usd_records({"render_effects": effects})
 
     def test_each_shot_states_the_range_of_the_take_an_fbx_would_hold(self):
         """A USD holds one timeline and no takes, so its animation record
@@ -1300,16 +1287,10 @@ class TestUsdRecords(unittest.TestCase):
         scene splits (``FbxUtils.declared_takes``, frames); nothing is said
         when every shot has one (the user's call, 2026-12-05)."""
         exporter = self._exporter()
-        carriers = [
-            (
-                "data_export",
-                True,
-                {"animation": '{"version": 3, "shots": [{"clip": "A"}, {"clip": "B"}], "fps": 30.0}'},
-            )
-        ]
+        stated = {"animation": '{"version": 3, "shots": [{"clip": "A"}, {"clip": "B"}], "fps": 30.0}'}
         takes = [{"name": "A", "start": 0, "end": 30}, {"name": "B", "start": 30, "end": 75}]
         with self.assertNoLogs(exporter.logger, level="WARNING"):
-            records = exporter._usd_records(carriers, takes)
+            records = exporter._usd_records(stated, takes)
         self.assertEqual(
             json.loads(records["animation"])["shots"],
             [{"clip": "A", "start": 0.0, "end": 1.0}, {"clip": "B", "start": 1.0, "end": 2.5}],
@@ -1317,15 +1298,9 @@ class TestUsdRecords(unittest.TestCase):
 
     def test_a_shot_no_take_names_states_no_range_and_is_said(self):
         exporter = self._exporter()
-        carriers = [
-            (
-                "data_export",
-                True,
-                {"animation": '{"version": 3, "shots": [{"clip": "A"}, {"clip": "B"}], "fps": 30.0}'},
-            )
-        ]
+        stated = {"animation": '{"version": 3, "shots": [{"clip": "A"}, {"clip": "B"}], "fps": 30.0}'}
         with self.assertLogs(exporter.logger, level="WARNING") as logs:
-            records = exporter._usd_records(carriers, [{"name": "A", "start": 0, "end": 30}])
+            records = exporter._usd_records(stated, [{"name": "A", "start": 0, "end": 30}])
         self.assertEqual(json.loads(records["animation"])["shots"][1], {"clip": "B"})
         self.assertEqual(len(logs.output), 1, logs.output)
         self.assertIn("1 shot(s)", logs.output[0])
@@ -1336,7 +1311,7 @@ class TestUsdRecords(unittest.TestCase):
         text = '{"version": 3, "shots": [{"clip": "A"}]}'
         with self.assertLogs(exporter.logger, level="WARNING") as logs:
             records = exporter._usd_records(
-                [("data_export", True, {"animation": text})], [{"name": "A", "start": 0, "end": 30}]
+                {"animation": text}, [{"name": "A", "start": 0, "end": 30}]
             )
         self.assertEqual(json.loads(records["animation"])["shots"], [{"clip": "A"}])
         self.assertIn("states no rate", logs.output[0])
@@ -1348,7 +1323,7 @@ class TestUsdRecords(unittest.TestCase):
         text = '{"version": 2, "shots": [{"clip": "A"}], "fps": 30.0}'
         with self.assertLogs(exporter.logger, level="WARNING") as logs:
             records = exporter._usd_records(
-                [("data_export", True, {"animation": text})], [{"name": "A", "start": 0, "end": 30}]
+                {"animation": text}, [{"name": "A", "start": 0, "end": 30}]
             )
         self.assertEqual(records["animation"], text)
         # Said for what it is: its take is declared, its version is the cause.
@@ -1359,7 +1334,7 @@ class TestUsdRecords(unittest.TestCase):
         exporter = self._exporter()
         with self.assertNoLogs(exporter.logger, level="WARNING"):
             records = exporter._usd_records(
-                [("data_export", True, {"animation": '{"version": 3, "fps": 24.0}'})],
+                {"animation": '{"version": 3, "fps": 24.0}'},
                 [{"name": "A", "start": 0, "end": 30}],
             )
         self.assertEqual(json.loads(records["animation"]), {"version": 3, "fps": 24.0})
@@ -1370,24 +1345,18 @@ class TestUsdRecords(unittest.TestCase):
         exporter = self._exporter()
         text = '{"version": 3, "shots": [{"clip": "A"}], "fps": 30.0}'
         values = {"animation": text}
-        exporter._usd_records([("data_export", True, values)], [{"name": "A", "start": 0, "end": 30}])
+        exporter._usd_records(values, [{"name": "A", "start": 0, "end": 30}])
         self.assertEqual(values, {"animation": text})
 
     def test_records_a_usd_states_in_full_say_nothing(self):
         exporter = self._exporter()
-        carriers = [
-            (
-                "data_export",
-                True,
-                {
-                    "animation": '{"version": 3, "frame_rate": 30, "shots": []}',
-                    "lightmaps": '{"version": 4, "objects": {}}',
-                    "audio": "not json",
-                },
-            )
-        ]
+        stated = {
+            "animation": '{"version": 3, "frame_rate": 30, "shots": []}',
+            "lightmaps": '{"version": 4, "objects": {}}',
+            "audio": "not json",
+        }
         with self.assertNoLogs(exporter.logger, level="WARNING"):
-            exporter._usd_records(carriers)
+            exporter._usd_records(stated)
 
 
 if __name__ == "__main__":

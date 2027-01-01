@@ -16,6 +16,7 @@ Qt-free and DCC-free.
 
 from __future__ import annotations
 
+import os
 import re
 from pathlib import Path
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
@@ -85,6 +86,8 @@ class _ScriptTemplateInternal(object):
     #: A comment line, and what it says.
     _COMMENT = re.compile(r"^[ \t]*(?:#|//|--|;)[ \t]*(.*)$")
     _ROWS_LINE = re.compile(r"^[ \t]*(?:#|//|--|;)[ \t]*Rows:[ \t]*(.*)$", re.MULTILINE)
+    #: A slot as a script spells one: ``__PACK_SPACING__``.
+    _SLOT = re.compile(r"__([A-Z][A-Z0-9_]*)__")
 
     @staticmethod
     def _text(template_path) -> Optional[str]:
@@ -218,6 +221,39 @@ class ScriptTemplate(_ScriptTemplateInternal):
             if path.is_file():
                 return path
         return None
+
+    @staticmethod
+    def source(
+        template_dirs, name: Optional[str] = None, script=None, extension: str = ".py"
+    ) -> Optional[str]:
+        """The script a caller names: the template *name*, or *script*, a file or its text.
+
+        Parameters:
+            template_dirs: Where *name* is looked up (:meth:`find`).
+            name: A template's name.
+            script: A script's own text, or the path of a file that holds it.
+            extension: The templates' file extension.
+
+        Returns:
+            The script's text, or ``None`` when neither is given.
+
+        Raises:
+            ValueError: Both are given.
+            FileNotFoundError: No template is called *name*; the ones there are, are named.
+        """
+        if name and script:
+            raise ValueError(f"Name a template ('{name}') or give a script, not both.")
+        if name:
+            path = ScriptTemplate.find(template_dirs, name, extension)
+            if path is None:
+                folders = ", ".join(map(str, ScriptTemplate._dirs(template_dirs)))
+                stems = [p.stem for p in ScriptTemplate.list_templates(template_dirs, extension)]
+                raise FileNotFoundError(f"'{name}{extension}' not found in {folders}. Available: {stems}")
+        elif script is not None and os.path.isfile(script):
+            path = Path(script)
+        else:
+            return script
+        return path.read_text(encoding="utf-8")
 
     @staticmethod
     def tier(template_path, template_dirs) -> Optional[str]:
@@ -589,3 +625,19 @@ class ScriptTemplate(_ScriptTemplateInternal):
         """
         text = Path(template_path).read_text(encoding="utf-8")
         return StrUtils.replace_delimited(text, context)
+
+    @staticmethod
+    def unresolved(text: str, comment: str = "#") -> List[str]:
+        """The keys of the ``__KEY__`` slots a rendered script still holds, sorted: ones
+        nothing gave a value.
+
+        Parameters:
+            text: The script, rendered.
+            comment: What opens a comment in the script's language. A line of it is no
+                code and may name a slot.
+
+        Example:
+            unresolved("n = __ITERATION__") --> ['ITERATION']
+        """
+        code = (line for line in text.splitlines() if not line.lstrip().startswith(comment))
+        return sorted({key for line in code for key in ScriptTemplate._SLOT.findall(line)})

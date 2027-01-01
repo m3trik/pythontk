@@ -134,6 +134,32 @@ class TestLookFit(unittest.TestCase):
         self.assertGreater(after, 1.0)
         self.assertGreater(result.evaluations, 1)
 
+    def test_a_region_that_cannot_be_measured_is_refused_unless_it_weighs_nothing(self):
+        """Its cost was no number, so no step was ever better and the fit did nothing."""
+        self.target.add(LookRegion("nowhere", "area", {"rect": [0.5, 0.5, 0.5, 0.5]}))
+        fit = LookFit(self.predictor, self.target)
+        with self.assertRaisesRegex(ValueError, "nowhere.*nothing"):
+            fit.run(self.truth, ["left"])
+        self.target.region("nowhere").weight = 0
+        fit.run(self.truth, ["left"])
+        self.store.add("broken", np.full((30, 40, 3), np.nan, np.float32))
+        with self.assertRaisesRegex(ValueError, "our frame"):
+            fit.run(self.truth.with_entries({"broken": {"weight": 1.0}}), ["left"])
+
+    def test_a_fit_runs_without_what_holds_no_number(self):
+        """Weighed 0, as the refusal advises, it still left every cost without a
+        number: no step was taken."""
+        left = self.store.load("left").copy()
+        left[2, 3] = np.nan
+        self.store.add("left", left, replace=True)
+        self.target.region("top").weight = 0  # which it lies in
+        result = LookFit(self.predictor, self.target, tolerance=0.0, regularize=0.0).run(
+            self.truth.with_weights({"left": 0.4}), ["left"]
+        )
+        self.assertGreater(result.iterations, 0)
+        self.assertLess(result.cost_after, result.cost_before)
+        self.assertAlmostEqual(result.mix.weight("left"), 1.2, delta=0.1)
+
     def test_a_free_layer_the_store_lacks_is_named(self):
         with self.assertRaises(KeyError):
             LookFit(self.predictor, self.target).run(self.truth, ["nope"])

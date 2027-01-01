@@ -55,6 +55,7 @@ button box read as the live render did, from three copies at no shader cost --
 each material still reads one probe -- where the live lights cost the frame a
 fifth.
 """
+import itertools
 import logging
 import math
 import os
@@ -65,7 +66,8 @@ import numpy as np
 from pythontk.core_utils.color import Color
 from pythontk.core_utils.engines.lighting.light_statement import LightStatement
 from pythontk.core_utils.engines.scene_export.lightmap_record import LightmapRecord
-from pythontk.core_utils.engines.scene_export.scene_records import SceneRecords
+from pythontk.core_utils.engines.scene_export.scene_records import NodeNames, RecordSpec, SceneRecords
+from pythontk.iter_utils._iter_utils import IterUtils
 from pythontk.math_utils._math_utils import MathUtils
 
 logger = logging.getLogger(__name__)
@@ -172,7 +174,7 @@ class _Highlights:
         for layer, objects in zip(layers, receivers):
             names = {k[1] if isinstance(k, tuple) else k for k in layer["materials"]}
             out.append(
-                dict(layer, materials=sorted(n for n in names if n), objects=objects)
+                dict(layer, materials=sorted(n for n in names if n), objects=[*objects.values()], nodes=[*objects])
             )
         return out
 
@@ -438,7 +440,7 @@ class _Highlights:
             return []  # nothing to draw: the record is not read
         key = SceneRecords.LIGHTMAPS.key
         try:
-            record = FbxMedia.record(fbx, key)
+            record = FbxMedia.record(fbx, key, placed=True)
         except (OSError, ValueError) as error:
             log.warning("FBX highlight copies: %s not read (%s).", fbx, error)
             return []
@@ -657,7 +659,7 @@ class _Highlights:
                 continue
             name = self._mc.HIGHLIGHT_COPY_NAME.format(stem=stem, index=len(copies) + 1)
             files.append((name, encode(self._complete_copy(pixels, layer["image"]))))
-            copies.append({"map": name, "objects": objects})
+            copies.append({"map": name, "objects": [*objects.values()]})
         n = len(lights)
         seen = self._mc._highlight_layer(lights, [C] * n, [1.0] * n, C, lo, hi, w)
         if not (copies or np.any(seen > 0)):
@@ -741,27 +743,18 @@ class _Highlights:
             return None
         return {"position": position, "box": LightmapRecord.box(probe.get("box"))}
 
-    def _baked_nodes(
-        self, gltf: Dict[str, Any], objects: Sequence[Any]
-    ) -> Dict[int, Tuple[Any, Tuple[float, ...]]]:
+    def _baked_nodes(self, gltf: Dict[str, Any], objects: Sequence[Any]) -> Dict[int, Tuple[Any, Tuple[float, ...]]]:
         """``{node index: (map, scaleOffset)}``: the mesh nodes the record's
-        *objects* light, resolved as every reader of the record resolves them
-        (``_Media.resolve_entries``: by name and hierarchy,
-        namespace-tolerant, a tie left out)."""
-        media = self._mc._media
-        by_name, leaves, _users, lineage = media.node_index(gltf)
-        resolved = media.resolve_entries(objects, by_name, leaves, lineage)
-        index = {id(node): i for i, node in enumerate(gltf.get("nodes") or [])}
+        *objects* light (``_Media.meshes_of``)."""
         baked: Dict[int, Tuple[Any, Tuple[float, ...]]] = {}
-        for entry, (nodes, status, _leaves) in zip(objects, resolved):
-            if not nodes or status in ("ambiguous", "absent"):
+        for entry, nodes in self._mc._media.meshes_of(gltf, objects):
+            if not nodes:
                 continue
             try:
                 rect = tuple(float(v) for v in entry.get("scaleOffset") or (1, 1, 0, 0))
             except (TypeError, ValueError):
                 rect = (1.0, 1.0, 0.0, 0.0)
-            for node in nodes:
-                baked.setdefault(index[id(node)], (entry.get("map"), rect))
+            baked = {**dict.fromkeys(nodes, (entry.get("map"), rect)), **baked}
         return baked
 
     def _receiver_meshes(self, edit, record: Mapping[str, Any]):
@@ -812,9 +805,9 @@ class _Highlights:
         gltf: Dict[str, Any],
         materials: Sequence[set],
         keys: Optional[Mapping[Tuple[int, int], Any]] = None,
-    ) -> List[List[Dict[str, Any]]]:
-        """The mesh nodes each copy shades, ``{"name", "hierarchy"}`` -- a node
-        under the copy whose *materials* hold most of its triangles (the first
+    ) -> List[Dict[int, Dict[str, Any]]]:
+        """The mesh nodes each copy shades, ``{index: {"name", "name_path", "hierarchy"}}`` -- a
+        node under the copy whose *materials* hold most of its triangles (the first
         on a tie), as the lightmap record names an object: its hierarchy root
         first, without the converter's root. A primitive counts by its
         material's name, or by ``keys[(node, primitive)]`` where *keys* are
@@ -824,7 +817,8 @@ class _Highlights:
         mats = gltf.get("materials") or []
         accessors = gltf.get("accessors") or []
         parents = self._mc._media.node_parents(gltf)
-        out: List[List[Dict[str, Any]]] = [[] for _ in materials]
+        places = self._mc._media.record_ids(gltf).places
+        out: List[Dict[int, Dict[str, Any]]] = [{} for _ in materials]
         for index, node in enumerate(nodes):
             mesh = node.get("mesh")
             if not isinstance(mesh, int) or not 0 <= mesh < len(meshes):
@@ -853,7 +847,11 @@ class _Highlights:
             ]
             if len(lineage) > 1 and lineage[0] == SceneRecords.GLB_CONVERTER_ROOT:
                 lineage = lineage[1:]
-            out[votes.index(max(votes))].append({"name": lineage[-1], "hierarchy": lineage})
+            out[votes.index(max(votes))][index] = {
+                "name": lineage[-1],
+                "name" + RecordSpec.PATH: [places[index][0]],
+                "hierarchy": lineage,
+            }
         return out
 
     # ------------------------------------------------------------------
@@ -861,16 +859,16 @@ class _Highlights:
     # ------------------------------------------------------------------
 
     def _highlight_eye(self, edit) -> Optional[List[float]]:
-        """The start camera's world position (:attr:`HIGHLIGHT_EYE_NODE`, a
-        namespaced one too), or ``None``: its node found by the format's one
-        rule (``_Media.resolve_node``). A tie -- several nodes of the name, or
+        """The start camera's world position, or ``None``: the node a person names
+        :attr:`HIGHLIGHT_EYE_NODE`, so found by name, a namespaced one too
+        (``NodeNames.resolve``). A tie -- several nodes of the name, or
         of its leaf -- is never guessed: no eye, said in the log."""
         from pythontk.file_utils.mesh_convert.glb.reader import GlbReader
 
         name = self._mc.HIGHLIGHT_EYE_NODE
-        media = self._mc._media
-        by_name, leaves, _users, _lineage = media.node_index(edit.gltf, meshes=False)
-        found, status, tied = media.resolve_node(name, by_name, leaves)
+        nodes = edit.gltf.get("nodes") or []
+        named = [node.get("name") or "" for node in nodes]
+        found, status, tied = NodeNames.resolve(name, named)
         if not found:
             if status == "ambiguous":
                 logger.warning(
@@ -883,12 +881,10 @@ class _Highlights:
             logger.warning(
                 "Highlights: no eye is taken from the %d nodes named %s.",
                 len(found),
-                found[0].get("name"),
+                named[found[0]],
             )
             return None
-        nodes = edit.gltf.get("nodes") or []
-        index = next(i for i, node in enumerate(nodes) if node is found[0])
-        position = GlbReader(edit).world_position(index)
+        position = GlbReader(edit).world_position(found[0])
         return list(position) if position else None
 
     def _highlight_meshes(self, edit) -> List[Dict[str, Any]]:
@@ -1062,23 +1058,13 @@ class _Highlights:
 
         # Unbaked: union of overlapping bounds (an asset's parts share a copy).
         pad = 0.05
-        parent = {m: m for m in unbaked}
 
-        def find(m):
-            while parent[m] != m:
-                parent[m] = parent[parent[m]]
-                m = parent[m]
-            return m
+        def overlap(a, b):
+            (alo, ahi), (blo, bhi) = bounds[a], bounds[b]
+            return np.all(alo - pad <= bhi) and np.all(blo - pad <= ahi)
 
-        for i, a in enumerate(unbaked):
-            for b in unbaked[i + 1 :]:
-                (alo, ahi), (blo, bhi) = bounds[a], bounds[b]
-                if np.all(alo - pad <= bhi) and np.all(blo - pad <= ahi):
-                    parent[find(a)] = find(b)
-        clusters: Dict[Any, List[Any]] = {}
-        for m in unbaked:
-            clusters.setdefault(find(m), []).append(m)
-        for members in clusters.values():
+        links = (pair for pair in itertools.combinations(unbaked, 2) if overlap(*pair))
+        for members in IterUtils.group_linked(unbaked, links):
             groups.append({"receivers": "unbaked", "materials": members})
 
         if len(groups) >= self._mc.HIGHLIGHT_MAX_COPIES:

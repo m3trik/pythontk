@@ -22,8 +22,8 @@ SECOND = FbxWriter.TICKS_PER_SECOND
 class Sheet:
     """A small FBX written by hand: objects, their links and their keys."""
 
-    def __init__(self, fps=30.0, up="Y"):
-        self.fps, self.up = fps, up
+    def __init__(self, fps=30.0, up="Y", original=None):
+        self.fps, self.up, self.original = fps, up, original
         self.objects, self.links = FbxNode("Objects"), FbxNode("Connections")
         self.ids, self.last = {}, 1000
 
@@ -79,6 +79,8 @@ class Sheet:
         rows = settings.add("Properties70")
         up, front = (1, 2) if self.up == "Y" else (2, 1)
         stated = {"UpAxis": up, "UpAxisSign": 1, "FrontAxis": front, "FrontAxisSign": 1 if self.up == "Y" else -1}
+        if self.original is not None:
+            stated.update(OriginalUpAxis=self.original, OriginalUpAxisSign=1)
         for name, value in {**stated, "CoordAxis": 0, "CoordAxisSign": 1, "TimeMode": 14}.items():
             rows.p(name, "int", "Integer", "", value)
         rows.p("UnitScaleFactor", "double", "Number", "", 1.0)
@@ -112,6 +114,20 @@ class TestPlaces(_Files):
         place = self.nodes(sheet).local(uid)
         self.assertStands(place, (10, 0, 0), (10, 5, 0), "the pivot keeps its place")
         self.assertStands(place, (11, 0, 0), (10, 6, 0))
+
+    def test_no_node_of_this_format_rides(self):
+        """Every reader answers what the landing asks of a node: here, that none takes
+        nothing of its parent while a skin places what it holds."""
+        sheet = Sheet()
+        uid = sheet.node("a")
+        self.assertIs(self.nodes(sheet).rides(uid), False)
+
+    def test_no_node_of_this_format_is_measured_from_its_pivot(self):
+        """A reader says which nodes land with their origin at their pivot; this format's
+        importer has made each object's data already, so none does."""
+        sheet = Sheet()
+        uid = sheet.node("a", RotationPivot=(10.0, 0.0, 0.0), ScalingPivot=(10.0, 0.0, 0.0))
+        self.assertIsNone(self.nodes(sheet).origin(uid))
 
     def test_a_size_is_about_its_own_pivot(self):
         sheet = Sheet()
@@ -172,6 +188,23 @@ class TestPlaces(_Files):
         self.assertStands(nodes.bound(loose), (0, 0, 0), (5, 3, 0))
         self.assertStands(nodes.skins[mesh], (1, 2, 3), (1, 2, 3))
 
+    def test_a_group_sized_since_its_skin_was_bound_stood_at_the_size_it_had_then(self):
+        """With no bind stated for it: the first joint bound under it tells, less the size
+        that joint has of its own. Bug: a joint no skin names was taken to be bound at the
+        group's size now, and stood at half of it."""
+        for own in (1.0, 1.5):
+            sheet = Sheet()
+            grown = sheet.node("grown", Lcl_Scaling=(2.0, 2.0, 2.0))
+            joint = sheet.node("joint", "LimbNode", grown, Lcl_Scaling=(own, own, own))
+            lower = sheet.node("lower", "LimbNode", joint, Lcl_Translation=(4.0, 0.0, 0.0), InheritType=2)
+            loose = sheet.node("loose", "LimbNode", lower, Lcl_Translation=(4.0, 0.0, 0.0), InheritType=2)
+            mesh = sheet.node("mesh", "Mesh")
+            sheet.skin(mesh, {joint: FbxNodes.sized((own, own, own))[0], lower: FbxNodes.moved((4.0 * own, 0.0, 0.0))[0]})
+            nodes = self.nodes(sheet)
+            self.assertStands(nodes.bound(grown), (1, 0, 0), (1, 0, 0))
+            self.assertStands(nodes.bound(loose), (1, 0, 0), (4 * own + 4 + 1, 0, 0))
+            self.assertStands(nodes.world(grown), (1, 0, 0), (2, 0, 0))
+
     def test_a_joint_nothing_is_bound_to_rests_at_no_size_of_its_own(self):
         """A stretched chain no skin reads (a rig's solver chain) rests as long as
         its joints are apart, its stretch left to its scale: a rest that held it
@@ -193,6 +226,17 @@ class TestPlaces(_Files):
     def test_upright_is_meters_with_z_up(self):
         self.assertStands(self.nodes(Sheet(up="Y")).upright, (100, 200, 300), (1, -3, 2))
         self.assertStands(self.nodes(Sheet(up="Z")).upright, (100, 200, 300), (1, 2, 3))
+
+    def test_a_file_says_whether_its_axes_are_its_scenes_own(self):
+        """A writer states the up axis its scene stood on (``OriginalUpAxis``): the
+        file's own where it turned nothing, so a root's settings are as they were set
+        there; another, or none it knows, where it turned each root into the file's
+        axes, as one that writes a Z-up scene Y up does. Added: 2026-12-19."""
+        self.assertTrue(self.nodes(Sheet(up="Y", original=1)).own_axes)
+        self.assertTrue(self.nodes(Sheet(up="Z", original=2)).own_axes)
+        self.assertFalse(self.nodes(Sheet(up="Y", original=-1)).own_axes)
+        self.assertFalse(self.nodes(Sheet(up="Y", original=2)).own_axes)
+        self.assertFalse(self.nodes(Sheet(up="Y")).own_axes)  # it states none
 
     def test_a_setting_a_person_flagged_stands_where_no_other_does(self):
         """An importer writes a setting it could not read back as a person's property."""

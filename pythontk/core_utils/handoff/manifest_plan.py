@@ -4,7 +4,7 @@
 
 A hand-off's payload lands in the receiving app and
 the :class:`~pythontk.HandoffManifest` in it says what else has to be rebuilt
--- materials, lights, the clock, the shots, the rig.  Each consumer
+-- materials, lights, the clock, the shots.  Each consumer
 used to sequence those appliers by hand, so the *order*, the *gate* ("only when
 the producer sent that section"), the *error policy* ("a fidelity step logs, the
 rig rebuild raises") and the *progress/cancel* protocol were re-decided per
@@ -18,7 +18,7 @@ progress, honors a stop request and applies the per-step error policy::
     plan.add(None, "Importing the file", import_file)
     plan.add(HandoffManifest.MATERIALS, "Rebuilding materials", rebuild_materials,
              best_effort=True)
-    plan.add(HandoffManifest.RIG, "Rebuilding the rig", rebuild_rig)
+    plan.add(None, "Rebuilding the rig", rebuild_rig, when=has_rig)
     plan.add(HandoffManifest.SHOTS, "Rebuilding shots", rebuild_shots,
              when=shots, best_effort=True)
     plan.run(progress=progress, done_label="Imported")

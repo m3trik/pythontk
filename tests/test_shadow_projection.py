@@ -701,5 +701,177 @@ class TestShadowConformance(unittest.TestCase):
         self.assertAlmostEqual(far, ShadowProjection.FAR_FACTOR * 1e-3, places=9)
 
 
+class TestRigMeasures(unittest.TestCase):
+    """What a rig measures of its scene, once for every host: *up* is the only
+    thing that tells a Y-up scene from a Z-up one."""
+
+    def test_the_footprint_is_the_bounding_cylinder_the_model_projects(self):
+        contact, radius, height = ShadowProjection.footprint((-1, 2, -4), (3, 7, 0), up=1)
+        self.assertEqual(contact, (1.0, 2.0, -2.0))
+        self.assertAlmostEqual(radius, math.hypot(4, 4) / 2)
+        self.assertEqual(height, 5.0)
+        contact, radius, height = ShadowProjection.footprint((-1, -4, 2), (3, 0, 7), up=2)
+        self.assertEqual(contact, (1.0, -2.0, 2.0))
+        self.assertAlmostEqual(radius, math.hypot(4, 4) / 2)
+        self.assertEqual(height, 5.0)
+
+    def test_a_flat_or_pointlike_target_keeps_a_measurable_cylinder(self):
+        _, radius, height = ShadowProjection.footprint((1, 1, 1), (1, 1, 1))
+        self.assertEqual((radius, height), (0.001, 0.001))
+
+    @staticmethod
+    def _frame(scale=(1.0, 1.0, 1.0), turn=0.0, origin=(0.0, 0.0, 0.0)):
+        """A Y-up frame, its axes in the rows, turned *turn* degrees about Y."""
+        c, s = math.cos(math.radians(turn)), math.sin(math.radians(turn))
+        frame = np.eye(4)
+        frame[:3, :3] = np.diag(scale) @ np.array([[c, 0, -s], [0, 1, 0], [s, 0, c]])
+        frame[3, :3] = origin
+        return frame
+
+    def test_the_rigid_frame_drops_the_scale_and_keeps_the_origin(self):
+        rigid = ShadowProjection.rigid_frame(self._frame((2, 3, 0.5), 30, (4, 5, 6)))
+        np.testing.assert_allclose(rigid, self._frame(turn=30, origin=(4, 5, 6)), atol=1e-12)
+
+    def test_the_bearing_runs_from_the_source_to_the_contact_in_the_contacts_frame(self):
+        bearing, distance = ShadowProjection.source_bearing((0, 0, 0), (10, 0, 0))
+        np.testing.assert_allclose(bearing, (-1, 0, 0), atol=1e-12)
+        self.assertEqual(distance, 10.0)
+        # The target turned under a still source reads as a source moved.
+        turned, _ = ShadowProjection.source_bearing(
+            (0, 0, 0), (10, 0, 0), frame=self._frame((3, 3, 3), 90)
+        )
+        np.testing.assert_allclose(turned, (0, 0, -1), atol=1e-12)
+
+    def test_a_directional_source_has_its_direction_and_no_distance(self):
+        bearing, distance = ShadowProjection.source_bearing(
+            (5, 0, 0), (1, 1, 1), direction=(0, -4, 0)
+        )
+        self.assertEqual((bearing, distance), ((0.0, -1.0, 0.0), 0.0))
+
+    def test_a_source_at_the_contact_shines_straight_down(self):
+        self.assertEqual(
+            ShadowProjection.source_bearing((1, 2, 3), (1, 2, 3)), ((0.0, -1.0, 0.0), 0.0)
+        )
+        self.assertEqual(
+            ShadowProjection.source_bearing((1, 2, 3), (1, 2, 3), up=2),
+            ((0.0, 0.0, -1.0), 0.0),
+        )
+
+    def test_nothing_is_measured_in_a_frame_scaled_to_nothing(self):
+        """A set popping in from scale 0: one host keeps the zero, another
+        clamps it to 1e-12, and in either the offsets are noise."""
+        for scale in (0.0, 1e-12):
+            with self.subTest(scale=scale):
+                frame = self._frame((scale,) * 3)
+                self.assertIsNone(ShadowProjection.frame_inverse(frame))
+                bearing, _ = ShadowProjection.source_bearing((0, 0, 0), (1, 1, 1), frame=frame)
+                self.assertEqual(bearing, (0.0, 0.0, 0.0))
+        frame = self._frame((2, 2, 2), 20, (1, 2, 3))
+        np.testing.assert_allclose(
+            ShadowProjection.frame_inverse(frame) @ frame, np.eye(4), atol=1e-12
+        )
+
+    def test_a_set_flattened_in_one_direction_reads_the_same_wherever_it_is_carried(self):
+        """A host keeps a scale of 0 or clamps it to 1e-12, and a turned parent
+        shears the contact's axes until none is short: they share a plane. Bugs:
+        with terms near 1e12 in the inverse the layout was a new one at each
+        place; a source carried round the flat side read as still; and the zero
+        kept had no inverse at all. Fixed: 2026-12-24"""
+        rng = np.random.default_rng(7)
+        members = [self._frame(origin=(0.3, 0, 0.2)), self._frame(turn=20, origin=(1.5, 0.4, -0.7))]
+        tilt = self._frame(turn=25)[:, [1, 0, 2, 3]][[1, 0, 2, 3]] @ self._frame(turn=-40)
+        source = np.array([4.0, 6.0, 3.0, 1.0])
+        for scale in ((1, 1e-12, 1), (0.9, 1e-12, 1), (1e-3, 1e-12, 1e-3), (1, 0, 1), (0, 0.5, 0.5)):
+            for own in (np.eye(4), tilt):
+                contact = own.copy()
+                contact[3, :3] = 0.4, -0.5, 0.1
+                keys, bearings = set(), []
+                for x, z, turn in rng.uniform((-50, -50, -180), (50, 50, 180), (60, 3)):
+                    place = self._frame(turn=turn, origin=(x, 2.0, z))
+                    flat = self._frame(scale) @ place
+                    frame, light = contact @ flat, source @ place
+                    inverse = ShadowProjection.frame_inverse(frame)
+                    self.assertIsNotNone(inverse, scale)
+                    keys.add(ShadowProjection.layout_key([m @ flat @ inverse for m in members]))
+                    bearings.append(
+                        ShadowProjection.source_bearing(frame[3, :3], light[:3], frame=frame)[0]
+                    )
+                with self.subTest(scale=scale, sheared=own is tilt):
+                    self.assertEqual(len(keys), 1)
+                    np.testing.assert_allclose(bearings, [bearings[0]] * 60, atol=1e-9)
+                    self.assertGreater(np.linalg.norm(bearings[0]), 0.5, "of every side")
+                    columns = ShadowProjection.frame_inverse(frame.T)
+                    np.testing.assert_allclose(columns, inverse.T, rtol=1e-9, atol=1e-9)
+        for scale in ((100, 1e-12, 1e-12), (1, 0, 0)):  # a line, which casts nothing
+            self.assertIsNone(ShadowProjection.frame_inverse(self._frame(scale)))
+
+    def test_a_mirrored_set_flattened_stands_up_the_way_it_stood(self):
+        """Bug: stood up right-handed, a set mirrored in a ground axis had its
+        up axis below the ground, and its map was baked empty. Fixed: 2026-12-24"""
+        for up in (1, 2):
+            swap = [0, 1, 2, 3] if up == 1 else [0, 2, 1, 3]
+            for mirror in ((1, 1), (-1, 1), (1, -1), (-1, -1)):
+                for height in (0.0, 1e-12):
+                    with self.subTest(up=up, mirror=mirror, height=height):
+                        stood = self._frame((mirror[0], 1e-3, mirror[1]), 35, (1, 2, 3))
+                        flat = self._frame((mirror[0], height, mirror[1]), 35, (1, 2, 3))
+                        stood, flat = stood[swap][:, swap], flat[swap][:, swap]
+                        np.testing.assert_allclose(
+                            ShadowProjection.rigid_frame(flat, up),
+                            ShadowProjection.rigid_frame(stood, up),
+                            atol=1e-9,
+                        )
+                        inverse = ShadowProjection.frame_inverse(flat, up)
+                        self.assertGreater(inverse[up, up], 0)
+                        columns = ShadowProjection.frame_inverse(flat.T, up)
+                        np.testing.assert_allclose(columns, inverse.T, atol=1e-9)
+        tilted = self._frame((1, 1, 1), 0)[[1, 0, 2, 3]] @ self._frame((1, 0, 1), 20)
+        np.testing.assert_allclose(  # its own up axis lies along the ground: either is its way
+            abs(np.linalg.det(ShadowProjection.rigid_frame(tilted)[:3, :3])), 1.0, atol=1e-9
+        )
+
+    def test_a_frame_that_is_not_flat_is_inverted_as_it_is(self):
+        """Saved scenes hold keys of these."""
+        for scale in ((1, 1, 1), (2, 1e-4, 0.5), (-1, 3, 1), (1e-5, 1e-5, 1e-5)):
+            frame = self._frame(scale, 20, (1, 2, 3))
+            np.testing.assert_array_equal(
+                ShadowProjection.frame_inverse(frame), np.linalg.inv(frame)
+            )
+
+    def test_the_layout_key_is_the_one_saved_scenes_hold(self):
+        """A plane is stamped with it (``silhouetteLayout``), so a scene saved
+        before must read as unmoved: the digest is pinned, not only its
+        behavior."""
+        a, b = self._frame(origin=(1, 2, 3)), self._frame(turn=45, origin=(4, 5, 6))
+        self.assertEqual(ShadowProjection.layout_key([a, b]), "613b2b6d73dec122cb0579418ffcca8f")
+        self.assertEqual(ShadowProjection.layout_key([]), "d41d8cd98f00b204e9800998ecf8427e")
+        noisy = a.copy()
+        noisy[0, 1] = -1e-9  # rounds to -0.0
+        self.assertEqual(ShadowProjection.layout_key([noisy, b]), ShadowProjection.layout_key([a, b]))
+        moved = a.copy()
+        moved[3, 0] += 0.01
+        self.assertNotEqual(ShadowProjection.layout_key([moved, b]), ShadowProjection.layout_key([a, b]))
+
+    def test_a_silhouette_is_stale_past_a_bearing_or_a_distance(self):
+        def at(degrees, distance=10.0):
+            r = math.radians(degrees)
+            return (math.sin(r), -math.cos(r), 0.0), distance
+
+        stale = ShadowProjection.silhouette_stale
+        self.assertFalse(stale(at(0), at(9)))
+        self.assertTrue(stale(at(0), at(11)), "past STALE_DEG")
+        self.assertTrue(stale(at(0), at(3), degrees=ShadowProjection.FOLLOW_DEG))
+        # The distance counts only where it is asked for.
+        self.assertFalse(stale(at(0), at(0, 20.0)))
+        self.assertTrue(stale(at(0), at(0, 11.5), distance=ShadowProjection.FOLLOW_DISTANCE))
+        self.assertFalse(stale(at(0), at(0, 10.5), distance=ShadowProjection.FOLLOW_DISTANCE))
+        self.assertFalse(stale(at(0, 0.0), at(0, 10.5), distance=0.1), "drawn from a direction")
+
+    def test_a_silhouette_never_drawn_is_stale_and_an_unknowable_bearing_is_not(self):
+        nowhere, down = ((0.0, 0.0, 0.0), 0.0), ((0.0, -1.0, 0.0), 1.0)
+        self.assertTrue(ShadowProjection.silhouette_stale(nowhere, down))
+        self.assertFalse(ShadowProjection.silhouette_stale(down, nowhere))
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

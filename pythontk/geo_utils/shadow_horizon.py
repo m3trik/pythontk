@@ -800,6 +800,56 @@ class ShadowHorizon:
         )
 
     @classmethod
+    def bake_in_frame(
+        cls,
+        meshes,
+        frame,
+        contact: Sequence[float],
+        ground: float,
+        *,
+        up: int = 1,
+        size: Optional[int] = None,
+        spans: Optional[int] = None,
+        unless: str = "",
+    ) -> Tuple[Optional[HeightFieldMap], str]:
+        """Bake the map of world-space *meshes* in their contact's own frame,
+        the scale taken out (``ShadowProjection.rigid_frame``): what lets a
+        prop moved or turned at runtime carry its shadow, since an engine
+        reads the same node's matrix. The frame's up axis is taken to be the
+        ground's normal, as the projection model takes the world's: a target
+        tilted off the vertical is out of scope for both.
+
+        Parameters:
+            meshes: ``(points, tris)`` pairs, the points in world space.
+            frame: The contact's 4x4 world matrix, its axes in the rows.
+            contact: The contact's world position.
+            ground: The ground's world height along *up*, all in one unit.
+            up: The vertical axis (1 Y-up, 2 Z-up).
+            size, spans: As :meth:`bake`'s; the measured defaults when None.
+            unless: A :meth:`bake_key` whose map is already baked: nothing is
+                baked again for it.
+
+        Returns:
+            ``(map, key)``: the map, None where its key is *unless*, and its
+            :meth:`bake_key`.
+        """
+        inverse = np.linalg.inv(ShadowProjection.rigid_frame(frame, up))
+        local = [
+            ((np.hstack([points, np.ones((len(points), 1))]) @ inverse)[:, :3], tris)
+            for points, tris in meshes
+        ]
+        below = np.array([*contact, 1.0], dtype=float)
+        below[int(up)] = ground
+        inputs = {
+            "ground": float((below @ inverse)[int(up)]),
+            "up": int(up),
+            "size": int(size or cls.DEFAULT_SIZE),
+            "spans": int(spans or cls.DEFAULT_SPANS),
+        }
+        key = cls.bake_key(local, **inputs)
+        return (None if key == unless else cls.bake(local, **inputs)), key
+
+    @classmethod
     def bake_key(
         cls,
         meshes,

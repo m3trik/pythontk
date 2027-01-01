@@ -10,11 +10,10 @@ which documents each public call; the container itself is ``_codec``.
 from __future__ import annotations
 
 import mmap
-import ntpath
-import posixpath
 import re
 import struct
 from typing import (
+    AbstractSet,
     Any,
     Dict,
     Iterable,
@@ -28,7 +27,7 @@ from pythontk.core_utils.engines.scene_export.scene_records import SceneRecords
 from pythontk.file_utils._file_utils import FileUtils
 from pythontk.file_utils.file_dependencies import FileDependencies
 from pythontk.file_utils.mesh_convert.fbx_file import FBX_MAGIC, FbxFile
-from pythontk.file_utils.mesh_convert.fbx._codec import _Record
+from pythontk.file_utils.mesh_convert.fbx._codec import _Record, _TakeCurves
 
 
 class _Surgery:
@@ -490,8 +489,8 @@ class _Surgery:
         ):
             if bytes(buf[: len(FBX_MAGIC)]) != FBX_MAGIC:
                 raise ValueError("not a binary FBX")  # as the parse refuses one
-            first = buf.find(self._LIGHT_HEAD)
-            if first < 0 or buf.find(self._LIGHT_HEAD, first + 1) < 0:
+            first = FileUtils.find_mapped(buf, self._LIGHT_HEAD)
+            if first < 0 or FileUtils.find_mapped(buf, self._LIGHT_HEAD, first + 1) < 0:
                 return 0
             version, roots, footer_id, magic = self._fm._load(buf)
             sections = {root.name: root.children for root in roots}
@@ -540,6 +539,75 @@ class _Surgery:
             part = self._fm._write_part(target, version, roots, footer_id, magic)
         self._fm._promote(part, target)
         return renamed
+
+    def _show_hidden(self, src: str, dst: str) -> int:
+        """Write *src* to *dst* with every Model's resting ``Visibility`` on.
+
+        For a reader that takes nothing but the node of a Model that rests hidden, or
+        of one under it: FBX2glTF reads no mesh, light, camera or user property there
+        (v0.13.1). What no take shows, and all under it, is let go of what it draws,
+        so it still arrives as a node alone.
+
+        Parameters:
+            src: The binary FBX to read.
+            dst: Where to write.
+
+        Returns:
+            How many Models rested hidden. At none the file is not written.
+
+        Raises:
+            ValueError: *src* is not a binary FBX this writer can re-emit.
+        """
+        prop = "Visibility"
+        with (
+            open(src, "rb") as fh,
+            mmap.mmap(fh.fileno(), 0, access=mmap.ACCESS_READ) as buf,
+        ):
+            version, roots, footer_id, magic = self._fm._load(buf)
+            takes = _TakeCurves(self._fm, roots, self._fm._header_fmt(version >= 7500)[1])
+            if not takes.writable:
+                return 0
+            connections = takes.sections[b"Connections"]
+            graph = self._fm._model_graph(takes.sections[b"Objects"], connections)
+            hidden = set()
+            for uid, model in graph["records"].items():
+                block = self._fm._find_properties(model)
+                for row in block.children if block is not None else ():
+                    if self._fm._scalars(row)[:1] != [prop.encode()] or all(map(FbxFile._shown, self._fm._decoded(row)[4:5])):
+                        continue
+                    raw = bytes(row.payload)
+                    kind = raw[self._fm._prop_span(raw, 4)[0] :][:1]
+                    shown = kind + struct.pack(FbxFile._SCALAR_PROPS[kind][0], 1)
+                    self._fm._replace_prop(row, 4, shown)
+                    hidden.add(uid)
+            if not hidden:
+                return 0
+            played = {
+                model
+                for model, curve in takes.of(prop)
+                for child in curve.children
+                if child.name == b"KeyValueFloat" and any(map(FbxFile._shown, self._fm._decoded(child)[0]))
+            }
+            dark, below = set(), list(hidden - played)
+            while below:
+                uid = below.pop()
+                if uid not in dark:
+                    dark.add(uid)
+                    below.extend(graph["children"].get(uid, ()))
+            drawn = {
+                uid
+                for uid, kind in graph["kinds"].items()
+                if kind in (b"Geometry", b"NodeAttribute")
+                and graph["classes"].get(uid) not in self._fm.INERT_MODEL_CLASSES
+            }
+            connections.children = [
+                record
+                for record, row in graph["rows"]
+                if len(row) < 3 or row[1] not in drawn or row[2] not in dark
+            ]
+            part = self._fm._write_part(dst, version, roots, footer_id, magic)
+        self._fm._promote(part, dst)
+        return len(hidden)
 
     def _drop_layer_element(self, geometry: _Record, kind: bytes) -> bool:
         """Remove *geometry*'s *kind* layer elements and its layers' entries
@@ -601,12 +669,6 @@ class _Surgery:
         return {key: sorted(names) for key, names in report.items()}
 
     @staticmethod
-    def _is_absolute(text: str) -> bool:
-        """Whether *text* is an absolute path on any system (``C:\\``, a UNC
-        share, ``/home``), whichever system reads it."""
-        return bool(text) and (ntpath.isabs(text) or posixpath.isabs(text))
-
-    @staticmethod
     def _carried(
         files: Mapping[Any, str], content: Iterable[Any], names: Mapping[Any, str]
     ) -> Dict[Any, str]:
@@ -649,7 +711,7 @@ class _Surgery:
                 for row in block.children:
                     head = self._fm._scalars(row)
                     value = head[4] if len(head) >= 5 else None
-                    if isinstance(value, bytes) and self._is_absolute(
+                    if isinstance(value, bytes) and FileUtils.is_absolute(
                         value.decode("utf-8", "replace")
                     ):
                         self._fm._replace_prop(row, 4, self._fm._pack_string(b""))
@@ -722,7 +784,7 @@ class _Surgery:
                 if rename(found, carried[oid]):
                     report["media"].add(carried[oid])
                     changed = True
-            elif any(self._is_absolute(text(record, index)) for record, index in found):
+            elif any(FileUtils.is_absolute(text(record, index)) for record, index in found):
                 report["kept"].add(FileDependencies.file_name(files[oid]))
         # A sound the file carries is named as its maps are; one it only names
         # is a timeline clip a reader finds beside the file, by its RelPath.
@@ -744,7 +806,7 @@ class _Surgery:
                 if rename([(row, 4) for row in rows.values()], inside[oid]):
                     report["media"].add(inside[oid])
                     changed = True
-            elif b"Path" in rows and self._is_absolute(text(rows[b"Path"], 4)):
+            elif b"Path" in rows and FileUtils.is_absolute(text(rows[b"Path"], 4)):
                 report["audio"].add(FileDependencies.file_name(text(rows[b"Path"], 4)))
                 self._fm._replace_prop(rows[b"Path"], 4, self._fm._pack_string(b""))
                 changed = True
@@ -811,7 +873,7 @@ class _Surgery:
                 and field == "P"
             ):
                 values = quoted(index)
-                if len(values) >= 5 and self._is_absolute(values[4].group(1)):
+                if len(values) >= 5 and FileUtils.is_absolute(values[4].group(1)):
                     put(index, 4, "")
                     report["document"].add(values[0].group(1))
                 continue
@@ -864,7 +926,7 @@ class _Surgery:
                 if rename(video, carried[oid]):
                     report["media"].add(carried[oid])
             elif any(
-                self._is_absolute(quoted(index)[nth].group(1))
+                FileUtils.is_absolute(quoted(index)[nth].group(1))
                 for index, nth in video["fields"]
             ):
                 report["kept"].add(FileDependencies.file_name(video["file"]))
@@ -889,7 +951,7 @@ class _Surgery:
                 continue
             for index, nth in clip["fields"]:  # a reader finds it by its RelPath
                 values = quoted(index)
-                if values[0].group(1) == "Path" and self._is_absolute(
+                if values[0].group(1) == "Path" and FileUtils.is_absolute(
                     values[nth].group(1)
                 ):
                     report["audio"].add(
@@ -931,10 +993,12 @@ class _Surgery:
                 return report
             connections = sections.get(b"Connections")
             graph = self._fm._model_graph(objects, connections)
+            carried = self._fm._applied_channels(roots, [spec.key for spec in SceneRecords.deliverable()])
+            bound = SceneRecords.bound_names({key: payload for key, (_prop, payload) in carried.items()})
             doomed, refused = RigMachinery.select(
                 section,
                 self._families(graph, section, separator),
-                protected=self._load_bearing(graph, section, separator),
+                protected=self._load_bearing(graph, section, separator, bound),
                 separator=separator,
             )
             names = graph["names"]
@@ -1035,7 +1099,7 @@ class _Surgery:
         return families
 
     def _load_bearing(
-        self, graph: Dict[str, Any], section: Mapping[str, str], separator: str
+        self, graph: Dict[str, Any], section: Mapping[str, str], separator: str, bound: AbstractSet[str]
     ) -> set:
         """The Model names this file says must survive, whatever *section* says.
 
@@ -1043,10 +1107,9 @@ class _Surgery:
         influence of a skin that stays -- one deforming content geometry, or a
         curve whose own Model is not being dropped (its sub-deformer would
         dangle); a carrier of in-band data (a scene-record channel), whose loss would silently cost the deliverable its
-        records; and a Model wired to an object this writer does not own.
+        records; a node such a record may mean by its name (*bound*: ``SceneRecords.bound_names``);
+        and a Model wired to an object this writer does not own.
         """
-        from pythontk.core_utils.engines.scene_export.scene_records import SceneRecords
-
         kinds, classes, names = graph["kinds"], graph["classes"], graph["names"]
         owners = graph["owners"]
         leaves = {str(path).rsplit(separator, 1)[-1] for path in section}
@@ -1058,6 +1121,8 @@ class _Surgery:
             if classes.get(oid, b"") not in self._fm.INERT_MODEL_CLASSES:
                 protected.add(name)
             elif self._fm._user_properties(graph["records"][oid]) & channels:
+                protected.add(name)
+            elif name in bound or name.rsplit(":", 1)[-1] in bound:
                 protected.add(name)
         for child, parent in graph["links"]:
             for mine, other in ((child, parent), (parent, child)):

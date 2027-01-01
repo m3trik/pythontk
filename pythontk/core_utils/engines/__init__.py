@@ -40,7 +40,8 @@ base stays in ``core_utils`` (``handoff/``). One application's engine
 **Tenants.** ``shots/`` (timeline model + planner + manifest), ``scene_export/``
 (scene records, the export snapshot and profile, the hierarchy baseline, the
 exporter and sidecar shells both DCC Scene Exporters bind to their host),
-``instancing/`` (separated-part clustering), ``textures/`` (PBR map taxonomy +
+``instancing/`` (the auto-instancer's run and geometry match, separated-part
+clustering), ``textures/`` (PBR map taxonomy +
 prep + packaging, emissive groups), ``rig_graph/`` (rig-intent model +
 capability negotiation + planner), ``key_stash/`` (parked-keyframe clip store),
 ``lighting/`` (baked light layers, mix prediction, look match, the light rig

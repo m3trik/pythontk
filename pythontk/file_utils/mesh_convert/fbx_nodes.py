@@ -25,6 +25,8 @@ from pythontk.math_utils.key_curve import KeyCurve
 class FbxChannel:
     """One curve of the file: a property's component, keyed in one take."""
 
+    layers: Tuple[Any, ...] = ()  #: What layers play it, as ``ptk.NodeChannel`` says them: a take is one curve.
+
     def __init__(self, arrays: Mapping[str, Any], prop: str, ticks: float):
         self._arrays, self.prop, self._ticks = arrays, prop, float(ticks)
         self.times = np.asarray(arrays.get("KeyTime") or (), dtype=np.int64)
@@ -113,6 +115,8 @@ class FbxModel:
     geometry_id: Optional[int] = None
     #: Its materials, in the order its faces name them.
     material_ids: List[int] = field(default_factory=list)
+    #: Whether it takes nothing of what it hangs under: no node of an FBX does.
+    free: bool = False
 
     @property
     def is_joint(self) -> bool:
@@ -148,6 +152,8 @@ class FbxNodes(PlacedNodes):
     #: The arrays a file is to be read with (:meth:`FbxFile.load`'s *decode_arrays*).
     ARRAYS = tuple(FbxFile.CURVE_ARRAYS) + ("Matrix", "Transform", "TransformLink")
     MOVES = ("Lcl Translation", "Lcl Rotation", "Lcl Scaling")
+    SHOWN = "Visibility"
+    BAKES = True
     #: The shading models whose opacity is ``TransparentColor`` by ``TransparencyFactor``.
     PLAIN_MODELS = ("lambert", "phong", "blinn")
     #: ``RotationOrder`` -> the axes in the order they turn (the sphere's reads as XYZ).
@@ -176,7 +182,15 @@ class FbxNodes(PlacedNodes):
         self._read(fbx)
         self.own_fps = float(fbx._fps() or 25.0)
         self.fps = float(fps or self.own_fps)
-        self.upright = self._upright(fbx)
+        settings = self._global_settings(fbx)
+        self.upright = self._upright(settings)
+        # A writer states the up axis its scene stood on (``OriginalUpAxis``, -1 where it
+        # knows none): the file's own where it turned nothing. One that writes a Z-up scene
+        # Y up turns each root into the file's axes, and states another or none.
+        self.own_axes = (settings.get("OriginalUpAxis", -1), settings.get("OriginalUpAxisSign", 1)) == (
+            settings.get("UpAxis", 2),
+            settings.get("UpAxisSign", 1),
+        )
 
     @classmethod
     def load(cls, path: str, ticks: float = FbxFile.TICKS_PER_SECOND, fps: Optional[float] = None) -> "FbxNodes":
@@ -247,7 +261,7 @@ class FbxNodes(PlacedNodes):
             elif what == "AnimationStack":
                 self._stacks.setdefault(named, uid)
             elif what == "AnimationCurve":
-                self._curve_arrays[uid] = self._arrays_of(record)
+                self._curve_arrays[uid] = FbxFile._arrays_of(record)
             elif what == "Deformer" and classes[uid] == "Cluster":
                 clusters[uid] = {c["name"]: self._matrix(c["props"][0]) for c in record["children"] if c["props"]}
             elif what == "Deformer" and classes[uid] == "BlendShapeChannel":
@@ -322,21 +336,8 @@ class FbxNodes(PlacedNodes):
         return min(1.0, max(0.0, float(stated)))
 
     @staticmethod
-    def _arrays_of(record: Mapping[str, Any]) -> Dict[str, Any]:
-        """A curve's arrays, and the letter by which each end of it repeats."""
-        arrays: Dict[str, Any] = {}
-        for child in record["children"]:
-            if child["name"] in FbxFile.CURVE_ARRAYS and child["props"]:
-                arrays[child["name"]] = child["props"][0]
-            elif child["name"] in ("Pre-Extrapolation", "Post-Extrapolation"):
-                kind = next((c["props"][0] for c in child["children"] if c["name"] == "Type" and c["props"]), None)
-                if kind is not None:
-                    arrays[child["name"]] = kind
-        return arrays
-
-    @staticmethod
-    def _upright(fbx: FbxFile) -> Any:
-        """What takes the file's space to meters with Z up and -Y to the front."""
+    def _global_settings(fbx: FbxFile) -> Dict[str, Any]:
+        """What the file states of itself (``GlobalSettings``), by name."""
         held: Dict[str, Any] = {}
         for block in (fbx.section("GlobalSettings") or {}).get("children", ()):
             if block["name"] == "Properties70":
@@ -345,6 +346,12 @@ class FbxNodes(PlacedNodes):
                     for row in block["children"]
                     if len(row["props"]) > 4
                 }
+        return held
+
+    @staticmethod
+    def _upright(held: Mapping[str, Any]) -> Any:
+        """What takes the file's space to meters with Z up and -Y to the front, by its
+        settings *held* (:meth:`_global_settings`)."""
         turn = np.zeros((3, 3))
         for row, name, sign in ((0, "Coord", 1.0), (2, "Up", 1.0), (1, "Front", -1.0)):
             default = {"Coord": 0, "Up": 2, "Front": 1}[name]
@@ -374,14 +381,14 @@ class FbxNodes(PlacedNodes):
     def axes(self, uid: int) -> Tuple[Optional[Any], Optional[Any]]:
         if not self.nodes[uid].settings.get("RotationActive"):
             return None, None
-        after, before = (self.turned(self.setting(uid, name)) for name in ("PreRotation", "PostRotation"))
-        return after, before.transpose(0, 2, 1)
+        after, before = (self.setting(uid, name) for name in ("PreRotation", "PostRotation"))
+        return (self.turned(after)[0] if np.any(after) else None), (self.turned(before)[0].T if np.any(before) else None)
 
     def pivots(self, uid: int) -> Tuple[Any, Any, Any, Any]:
         return tuple(self.setting(uid, name) for name in ("RotationPivot", "RotationOffset", "ScalingPivot", "ScalingOffset"))
 
     def shown(self, uid: int) -> bool:
-        return bool(self.nodes[uid].settings.get("Visibility", 1.0))
+        return FbxFile._shown(self.nodes[uid].settings.get("Visibility", 1.0))
 
     def girth(self, uid: int) -> Optional[float]:
         node = self.nodes[uid]

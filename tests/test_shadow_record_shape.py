@@ -1,11 +1,9 @@
 # !/usr/bin/python
 # coding=utf-8
 """``ShadowRecord`` (``geo_utils/shadow_record.py``): the ``shadows`` record's
-payload, v4, held to what every producer writes rather than to itself --
-both DCC rigs' ``plane_record`` (their dicts copied below as the version 4
-writer spells them, each scene read replaced by the value it returns: every
-length in meters, the source ramp ``ShadowRecord.SOURCE_RAMP``) and
-``ShadowHorizon.record`` (called for real).
+payload, v5, held to what every producer writes rather than to itself: the
+one builder both DCC rigs' ``plane_record`` calls (``ShadowRecord.plane``),
+over a plane's stamps as a scene holds them.
 
 Pure Python, no DCC. A GLB carries the record as it stands (one layout, two
 containers), so no second shape exists to hold it to.
@@ -19,6 +17,8 @@ from dataclasses import fields
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+import numpy as np  # noqa: E402
+
 import pythontk as ptk  # noqa: E402
 
 from pythontk.geo_utils import shadow_record  # noqa: E402
@@ -26,24 +26,12 @@ from pythontk.geo_utils import shadow_record  # noqa: E402
 ShadowRecord = shadow_record.ShadowRecord
 
 # ============================================================================
-# The DCC producers, copied
+# The producers' side: a plane's stamps, and the record made of them
 # ============================================================================
 
-# The stamp names both rigs read (each twin's ShadowRig class attributes).
-_CANVAS = ("canvasU0", "canvasU1", "canvasW0", "canvasW1")
-_ATLAS_RECT = ("atlasScaleX", "atlasScaleY", "atlasOffsetX", "atlasOffsetY")
-_HORIZON_INTS = ("horizonSize", "horizonSpans", "horizonLevels")
-_HORIZON_FLOATS = (
-    "horizonBoundsA0",
-    "horizonBoundsA1",
-    "horizonBoundsB0",
-    "horizonBoundsB1",
-    "horizonHeightScale",
-)
-_HORIZON_RECT = ("horizonScaleX", "horizonScaleY", "horizonOffsetX", "horizonOffsetY")
 # Each twin's HORIZON_FRAME: Blender's exporter maps local +Y to FBX -Z.
-_MAYA_FRAME = ((1.0, 0.0, 0.0), (0.0, 0.0, 1.0))
-_BLENDER_FRAME = ((1.0, 0.0, 0.0), (0.0, 0.0, -1.0))
+_Y_UP_FRAME = ((1.0, 0.0, 0.0), (0.0, 0.0, 1.0))
+_Z_UP_FRAME = ((1.0, 0.0, 0.0), (0.0, 0.0, -1.0))
 
 
 def _stamps(kind="projected", *, atlas=False, horizon=True, **overrides):
@@ -99,175 +87,36 @@ def _stamps(kind="projected", *, atlas=False, horizon=True, **overrides):
     return stamps
 
 
-def _plane_type(stamps):
-    """``ShadowRig.plane_type`` (both twins)."""
-    value = stamps.get("shadowRigType", "") or "projected"
-    return value if value in ("projected", "horizon") else "projected"
+def _reader(stamps):
+    """A host's stamp read: a stamp's value, or the default given."""
+    return lambda name, default=None: stamps.get(name, default)
 
 
-def _read_rect(stamps, names):
-    """``ShadowRig._read_rect`` (both twins)."""
-    return [
-        round(float(stamps.get(a, d)), 6) for a, d in zip(names, (1.0, 1.0, 0.0, 0.0))
-    ]
-
-
-def _horizon_params(stamps, frame, unit=1.0):
-    """``ShadowRig._horizon_params`` (both twins): *frame* the twin's
-    ``HORIZON_FRAME``, *unit* mayatk's internal-to-working factor (its
-    ``Units.convert``; blendertk converts nothing). Every rig type's."""
-    if not stamps.get("horizonTexture", ""):
-        return {}
-    ints = [int(stamps.get(a, 0) or 0) for a in _HORIZON_INTS]
-    floats = [float(stamps.get(a, 0.0) or 0.0) for a in _HORIZON_FLOATS]
-    atlas = stamps.get("horizonAtlas", "")
-    return ptk.ShadowHorizon.record(
-        texture=atlas or stamps.get("horizonTexture", ""),
-        size=ints[0],
-        spans=ints[1],
-        bounds=[v * unit for v in floats[:4]],
-        height_scale=floats[4] * unit,
-        frame_a=frame[0],
-        frame_b=frame[1],
-        rect=_read_rect(stamps, _HORIZON_RECT),
-    )
-
-
-def _silhouette(stamps, tex, get):
-    """``ShadowRig._silhouette`` (both twins): the plane's projected
-    silhouette through ``ShadowRecord.silhouette``, the one builder both rigs
-    call; ``{}`` when it has no image; *get* the twin's stamp read."""
-    return ptk.ShadowRecord.silhouette(
-        tex,
-        _plane_type(stamps) == "projected",
-        atlas=get("atlasTexture", ""),
-        atlas_rect=_read_rect(stamps, _ATLAS_RECT),
-    )
-
-
-def _maya_plane_record(
+def _plane_record(
     stamps,
-    plane="|Lamp_grp|Lamp_shadow",
+    frame=_Y_UP_FRAME,
     *,
-    tex="C:/project/sourceimages/Lamp_shadow.png",
-    source="|lights|shadow_source",
-    contact="|Lamp_grp|Lamp|Lamp_contact_loc",
-    directional=False,
-    factor=0.01,
-    unit=0.01,
-):
-    """``mayatk ShadowRig.plane_record`` (``rig_utils/shadow_rig/_shadow_rig.py``)
-    as the version 4 writer spells it: *plane*, *source* and *contact* DAG
-    paths (``""`` for none), *factor* meters per unit of the stamps (a
-    centimeter rig's 0.01), *unit* meters per Maya internal unit."""
-
-    def attr(_plane, name, default=None):  # ShadowRig._plane_attr
-        return stamps.get(name, default)
-
-    def leaf_name(node):  # CoreUtils.leaf_name
-        return str(node).split("|")[-1]
-
-    size = float(attr(plane, "sourceSize", 0.0) or 0.0)
-    height = float(attr(plane, "objectHeight", 0.0))
-    record = {
-        "name": leaf_name(plane),
-        "intensity": round(float(attr(plane, "shadowIntensity", 1.0)), 4),
-        "source": leaf_name(source) if source else "",
-        "source_type": "directional" if directional else "point",
-        "source_size": 0.0 if directional else round(size * factor, 6),
-        "source_angle": round(size, 6) if directional else 0.0,
-        "follow_source": bool(attr(plane, "followSource", True)),
-        "contact": leaf_name(contact) if contact else "",
-        "ground": round(float(attr(plane, "groundHeight", 0.0)) * factor, 6),
-        "radius": round(float(attr(plane, "footprintRadius", 0.0)) * factor, 6),
-        "height": round(height * factor, 6),
-        "max_stretch": round(
-            float(attr(plane, "maxStretch", ptk.ShadowProjection.DEFAULT_MAX_STRETCH)),
-            6,
-        ),
-        "falloff_power": round(
-            float(
-                attr(plane, "falloffPower", ptk.ShadowProjection.DEFAULT_FALLOFF_POWER)
-            ),
-            6,
-        ),
-        "fade_height": round(
-            float(attr(plane, "fadeHeight", 2.0 * height)) * factor, 6
-        ),
-        # A length in meters, whatever the rig's unit.
-        "source_ramp": ptk.ShadowRecord.SOURCE_RAMP,
-        "canvas": [
-            round(float(attr(plane, a, d)), 6)
-            for a, d in zip(_CANVAS, ptk.ShadowConformance.CANVAS)
-        ],
-    }
-    horizon = _horizon_params(stamps, _MAYA_FRAME, unit)
-    if horizon:
-        record["horizon"] = horizon
-    silhouette = _silhouette(stamps, tex, lambda n, d=None: attr(plane, n, d))
-    if silhouette:
-        record["silhouette"] = silhouette
-    return record
-
-
-def _blender_plane_record(
-    stamps,
-    plane="Lamp_shadow",
-    *,
-    tex="//textures/Lamp_shadow.png",
+    name="Lamp_shadow",
+    texture="C:/project/sourceimages/Lamp_shadow.png",
     source="shadow_source",
     contact="Lamp_contact_loc",
     directional=False,
     unit=0.01,
 ):
-    """``blendertk ShadowRig.plane_record`` (``rig_utils/shadow_rig/_shadow_rig.py``)
-    as the version 4 writer spells it: *plane*, *source* and *contact* object
-    names (``None`` for no object), *unit* meters per Blender unit (the
-    stamps below are a centimeter rig's)."""
-
-    def prop(_plane, name, default=None):  # ShadowRig._plane_prop
-        value = stamps.get(name)
-        return default if value is None else value
-
-    size = float(prop(plane, "sourceSize", 0.0) or 0.0)
-    height = float(prop(plane, "objectHeight", 0.0))
-    record = {
-        "name": plane,
-        "intensity": round(float(prop(plane, "shadowIntensity", 1.0)), 4),
-        "source": source if source is not None else "",
-        "source_type": "directional" if directional else "point",
-        "source_size": 0.0 if directional else round(size * unit, 6),
-        "source_angle": round(size, 6) if directional else 0.0,
-        "follow_source": bool(prop(plane, "followSource", True)),
-        "contact": contact if contact is not None else "",
-        "ground": round(float(prop(plane, "groundHeight", 0.0)) * unit, 6),
-        "radius": round(float(prop(plane, "footprintRadius", 0.0)) * unit, 6),
-        "height": round(height * unit, 6),
-        "max_stretch": round(
-            float(prop(plane, "maxStretch", ptk.ShadowProjection.DEFAULT_MAX_STRETCH)),
-            6,
-        ),
-        "falloff_power": round(
-            float(
-                prop(plane, "falloffPower", ptk.ShadowProjection.DEFAULT_FALLOFF_POWER)
-            ),
-            6,
-        ),
-        "fade_height": round(float(prop(plane, "fadeHeight", 2.0 * height)) * unit, 6),
-        # A length in meters, whatever the scene's unit.
-        "source_ramp": ptk.ShadowRecord.SOURCE_RAMP,
-        "canvas": [
-            round(float(prop(plane, p, d)), 6)
-            for p, d in zip(_CANVAS, ptk.ShadowConformance.CANVAS)
-        ],
-    }
-    horizon = _horizon_params(stamps, _BLENDER_FRAME, unit)
-    if horizon:
-        record["horizon"] = horizon
-    silhouette = _silhouette(stamps, tex, lambda n, d=None: prop(plane, n, d))
-    if silhouette:
-        record["silhouette"] = silhouette
-    return record
+    """What a rig's ``ShadowRig.plane_record`` publishes of *stamps*, *unit*
+    meters per unit of its lengths (a centimeter rig's 0.01): the hosts hand
+    over their nodes' names, their exporter's *frame* and a stamp read."""
+    read = _reader(stamps)
+    return ShadowRecord.plane(
+        read,
+        name=name,
+        source=source or "",
+        contact=contact or "",
+        directional=directional,
+        texture=texture,
+        unit_scale=unit,
+        horizon=ShadowRecord.horizon(read, unit, frame),
+    )
 
 
 def _payload(planes):
@@ -286,25 +135,13 @@ _VARIANTS = {
     "horizon, its own map": (_stamps("horizon", horizonAtlas=""), {}),
     "no source, no contact, no silhouette": (
         _stamps(),
-        {"source": None, "contact": None, "tex": ""},
+        {"source": "", "contact": "", "texture": ""},
     ),
     "directional source": (
         _stamps("horizon", sourceSize=0.0093),
         {"source": "sun", "directional": True},
     ),
 }
-
-
-def _maya(stamps, overrides):
-    kwargs = dict(overrides)
-    for key in ("source", "contact"):
-        if key in kwargs:  # a DAG path, "" when the rig has none
-            kwargs[key] = "" if kwargs[key] is None else f"|{kwargs[key]}"
-    return _maya_plane_record(stamps, **kwargs)
-
-
-def _blender(stamps, overrides):
-    return _blender_plane_record(stamps, **overrides)
 
 
 # ============================================================================
@@ -319,15 +156,12 @@ class TestRecordShape(unittest.TestCase):
         res = ShadowRecord.validate(payload)
         self.assertEqual((res.errors, res.warnings), ([], []))
 
-    def test_every_maya_plane_record_is_the_declared_shape(self):
-        for label, (stamps, overrides) in _VARIANTS.items():
-            with self.subTest(variant=label):
-                self.assertDeclared(_payload([_maya(stamps, overrides)]))
-
-    def test_every_blender_plane_record_is_the_declared_shape(self):
-        for label, (stamps, overrides) in _VARIANTS.items():
-            with self.subTest(variant=label):
-                self.assertDeclared(_payload([_blender(stamps, overrides)]))
+    def test_every_plane_record_is_the_declared_shape(self):
+        for frame in (_Y_UP_FRAME, _Z_UP_FRAME):
+            for label, (stamps, overrides) in _VARIANTS.items():
+                with self.subTest(variant=label, frame=frame):
+                    plane = _plane_record(stamps, frame, **overrides)
+                    self.assertDeclared(_payload([plane]))
 
     def test_a_centimeter_rig_is_written_in_meters(self):
         """Version 4 (2026-12-05) is in the frame: each length stamp goes
@@ -335,34 +169,54 @@ class TestRecordShape(unittest.TestCase):
         the ramp is a length in meters, one centimeter for every rig (the
         decision of 2026-12-05: it was one unit of the rig in Maya and of the
         record in Blender, so one scene saved in two units shadowed apart)."""
-        for plane in (
-            _maya_plane_record(_stamps("horizon", atlas=True)),
-            _blender_plane_record(_stamps("horizon", atlas=True)),
-        ):
-            with self.subTest(name=plane["name"]):
-                self.assertAlmostEqual(plane["radius"], 0.424264)
-                self.assertAlmostEqual(plane["fade_height"], 2.4)
-                self.assertEqual(plane["falloff_power"], 1.4, "a ratio: never converted")
-                self.assertEqual(plane["source_ramp"], 0.01, "one centimeter, in meters")
-                self.assertDeclared(_payload([plane]))
+        plane = _plane_record(_stamps("horizon", atlas=True))
+        self.assertAlmostEqual(plane["radius"], 0.424264)
+        self.assertAlmostEqual(plane["fade_height"], 2.4)
+        self.assertEqual(plane["falloff_power"], 1.4, "a ratio: never converted")
+        self.assertEqual(plane["source_ramp"], 0.01, "one centimeter, in meters")
+        self.assertDeclared(_payload([plane]))
 
-    def test_the_record_is_version_4_in_the_frame(self):
+    def test_a_length_keeps_the_precision_its_stamp_has(self):
+        """To the nanometer: at six decimals a centimeter rig's 42.426407 was
+        written as 0.424264 m by one host and 0.42426407 by the other. Added:
+        2026-12-23"""
+        plane = _plane_record(_stamps(footprintRadius=42.426407))
+        self.assertEqual(plane["radius"], 0.42426407)
+
+    def test_an_unstamped_plane_states_the_dials_defaults(self):
+        """A plane from before a stamp existed is read as a new one is made:
+        the same value, from the one table."""
+        bare = {"objectHeight": 2.0, "footprintRadius": 1.0, "basePlaneSize": 1.0}
+        plane = _plane_record(bare, unit=1.0)
+        dials = ShadowRecord.dials(2.0)
+        self.assertEqual(
+            [plane[k] for k in ("intensity", "falloff_power", "max_stretch", "fade_height")],
+            [dials[k][0] for k in ("shadowIntensity", "falloffPower", "maxStretch", "fadeHeight")],
+        )
+        self.assertEqual(plane["canvas"], list(ptk.ShadowConformance.CANVAS))
+        self.assertTrue(plane["follow_source"])
+        self.assertNotIn("horizon", plane)
+        for name, (value, least, most) in dials.items():
+            with self.subTest(dial=name):
+                self.assertTrue(least <= value and (most is None or value <= most))
+
+    def test_the_record_is_version_5_in_the_frame(self):
         """No ``unit_scale``: every length is meters, +Y up. A version 3
         record is refused with rule 6's sentence, naming the release whose
-        writer writes version 4. Added: 2026-12-05"""
+        writer writes version 5. Added: 2026-12-05"""
         spec = ptk.SceneRecords.SHADOWS
-        self.assertEqual(spec.version, 4)
+        self.assertEqual(spec.version, 5)
         self.assertTrue(spec.in_frame)
         self.assertEqual(spec.outside_frame, "")
         self.assertNotIn("unit_scale", ShadowRecord.json_schema()["properties"])
         self.assertNotIn("unit_scale", spec.assembly_for())
         self.assertNotIn("record's unit", spec.assembly_for())
-        self.assertEqual(spec.since, "pythontk 0.29.0")
-        v3 = {"version": 3, "unit_scale": 0.01, "planes": [_maya(*_VARIANTS["projected"])]}
+        self.assertEqual(spec.since, "pythontk 0.33.0")
+        v3 = {"version": 3, "unit_scale": 0.01, "planes": [_plane_record(_stamps())]}
         record, refusal = ptk.SceneRecords.accepted(spec, v3)
         self.assertIsNone(record)
         self.assertTrue(
-            refusal.endswith("export the delivery again with pythontk 0.29.0 or later"),
+            refusal.endswith("export the delivery again with pythontk 0.33.0 or later"),
             refusal,
         )
 
@@ -385,22 +239,90 @@ class TestRecordShape(unittest.TestCase):
         type; the type is the silhouette's draw choice, never a field."""
         for label, (stamps, overrides) in _VARIANTS.items():
             with self.subTest(variant=label):
-                plane = _maya(stamps, overrides)
+                plane = _plane_record(stamps, **overrides)
                 self.assertIn("horizon", plane)
                 self.assertNotIn("type", plane)
                 if "silhouette" in plane:
                     self.assertEqual(
-                        plane["silhouette"]["draw"], _plane_type(stamps) == "projected"
+                        plane["silhouette"]["draw"], stamps["shadowRigType"] == "projected"
                     )
-        planes = [_maya(s, o) for s, o in _VARIANTS.values()]
+        planes = [_plane_record(s, **o) for s, o in _VARIANTS.values()]
         self.assertTrue(any("silhouette" not in p for p in planes))
         self.assertTrue(any("atlas" in p.get("silhouette", {}) for p in planes))
 
     def test_the_horizon_builder_writes_the_declared_block(self):
-        """``ShadowHorizon.record`` -- the one builder both rigs call."""
-        block = _horizon_params(_stamps("horizon"), _MAYA_FRAME)
+        """``ShadowRecord.horizon`` -- the one builder both rigs call."""
+        block = ShadowRecord.horizon(_reader(_stamps("horizon")), 1.0, _Y_UP_FRAME)
         res = shadow_record.ShadowPlaneHorizon.validate(block)
         self.assertEqual((res.errors, res.warnings), ([], []))
+        self.assertEqual(ShadowRecord.horizon(_reader({}), 1.0, _Y_UP_FRAME), {})
+
+    def test_a_baked_maps_stamps_are_the_block_it_publishes(self):
+        """What a bake stamps is what the record reads, the names a saved
+        scene holds; a plane packed already keeps its rect."""
+        box = ptk.ShadowHorizonConformance._box(-1, 1, 0, 2, -1, 1)
+        hmap, key = ptk.ShadowHorizon.bake_in_frame([box], np.eye(4), (0, 0, 0), 0.0, size=32)
+        stamps = ShadowRecord.horizon_stamps(_reader({}), "C:/tex/Box_horizon.png", hmap, key)
+        self.assertEqual(
+            set(stamps),
+            {
+                "horizonTexture", "horizonHash",
+                "horizonSize", "horizonSpans", "horizonLevels",
+                "horizonBoundsA0", "horizonBoundsA1", "horizonBoundsB0", "horizonBoundsB1",
+                "horizonHeightScale",
+                "horizonScaleX", "horizonScaleY", "horizonOffsetX", "horizonOffsetY",
+            },
+        )  # fmt: skip
+        self.assertEqual({type(v) for v in stamps.values()}, {str, int, float})
+        self.assertEqual(stamps["horizonHash"], key)
+        block = ShadowRecord.horizon(_reader(stamps), 0.5, _Y_UP_FRAME)
+        self.assertEqual(
+            (block["texture"], block["size"], block["spans"]),
+            ("Box_horizon.png", hmap.size, hmap.spans),
+        )
+        self.assertEqual(block["bounds"], [round(v * 0.5, 6) for v in hmap.bounds])
+        self.assertEqual(block["height_scale"], round(hmap.height_scale * 0.5, 6))
+        packed = _stamps(atlas=True)
+        again = ShadowRecord.horizon_stamps(_reader(packed), "Lamp_horizon.png", hmap, key)
+        self.assertNotIn("horizonScaleX", again)
+
+    def test_every_stamp_a_plane_is_read_by_is_listed(self):
+        """What a detached plane sheds: a stamp the record reads and the list
+        misses would ship with a plain plane."""
+        asked = set()
+
+        def read(name, default=None):
+            asked.add(name)
+            return _stamps("horizon", atlas=True).get(name, default)
+
+        ShadowRecord.plane(read, name="p", texture="p.png", horizon=None)
+        ShadowRecord.horizon(read, 1.0, _Y_UP_FRAME)
+        self.assertLessEqual(asked, ShadowRecord.stamps())
+
+    def test_a_rig_is_named_for_its_target_and_its_source(self):
+        """Every node, material and image of a rig is named off its base:
+        saved data."""
+
+        def base(targets, source="", taken=()):
+            return ShadowRecord.rig_base(targets, source, lambda name: name in taken)
+
+        self.assertEqual(base(["Box"]), "Box")
+        self.assertEqual(base(["Box"], "shadow_source"), "Box")
+        self.assertEqual(base(["Box"], "sun"), "Box_sun")
+        self.assertEqual(base(["Box", "Crate"], "sun"), "combined_sun")
+        self.assertEqual(base([]), "combined")
+        self.assertEqual(base(["Box"], taken=("Box_shadow_grp",)), "Box1")
+        self.assertEqual(
+            base(["Box"], "sun", ("Box_sun_shadow_grp", "Box_sun1_shadow_grp")), "Box_sun2"
+        )
+
+    def test_a_copy_of_a_rigs_group_is_one(self):
+        """A host numbers the copy. Bug: Set Source on a rig copied whole found no
+        group of it, and a delete left it. Fixed: 2026-12-24"""
+        for name in ("Box_shadow_grp", "Box_shadow_grp1", "Box_shadow_grp.001"):
+            self.assertTrue(ShadowRecord.is_rig_group(name), name)
+        for name in ("Box_shadow", "shadow_grp_Box", "Box_shadow_grp_old", "grp1"):
+            self.assertFalse(ShadowRecord.is_rig_group(name), name)
 
     def test_the_published_fade_terms_are_the_models(self):
         """What a plane states is what ``ShadowProjection.fade`` reads: its
@@ -411,8 +333,9 @@ class TestRecordShape(unittest.TestCase):
         the plane's lengths are meters, no record unit)."""
         unit = 0.01
         C, L = (0.0, 0.0, 0.0), (120.0, 0.6, 40.0)  # the source 0.6 cm up
-        for plane in (_maya_plane_record(_stamps()), _blender_plane_record(_stamps())):
-            with self.subTest(name=plane["name"]):
+        for stamps in (_stamps(), _stamps(objectHeight=60.0)):
+            plane = _plane_record(stamps)
+            with self.subTest(height=plane["height"]):
                 fade = ptk.ShadowProjection.fade(
                     [v * unit for v in C],
                     [v * unit for v in L],
@@ -429,7 +352,7 @@ class TestRecordShape(unittest.TestCase):
                 self.assertEqual(ptk.ShadowRecord.fade(plane, unit, C, L), fade)
                 self.assertEqual(ptk.ShadowRecord.fade(plane, unit), plane["intensity"])
         # The ramp scales the source's term alone: twice the ramp, half the fade.
-        one, two = _blender_plane_record(_stamps()), _blender_plane_record(_stamps())
+        one, two = _plane_record(_stamps()), _plane_record(_stamps())
         two["source_ramp"] = 2.0 * one["source_ramp"]
         self.assertAlmostEqual(
             ptk.ShadowRecord.fade(two, unit, C, L) / ptk.ShadowRecord.fade(one, unit, C, L),
@@ -442,7 +365,7 @@ class TestRecordShape(unittest.TestCase):
         reader holds it -- never the GLB-only silhouette, whose absence left
         a reader placing by the default and clipping the penumbra. Added:
         2026-11-07."""
-        plane = _maya(*_VARIANTS["projected"])
+        plane = _plane_record(_stamps())
         self.assertEqual(plane["canvas"], [-0.8, 1.2, -0.5, 0.5])
         self.assertNotIn("canvas", plane["silhouette"])
         other = ShadowRecord.json_schema(reader="another")["$defs"]["ShadowPlane"]
@@ -454,7 +377,7 @@ class TestRejections(unittest.TestCase):
     """A payload that breaks the shape is named where it breaks."""
 
     def _plane(self):
-        return _maya_plane_record(_stamps("horizon", atlas=True))
+        return _plane_record(_stamps("horizon", atlas=True))
 
     def test_a_missing_required_key_is_an_error(self):
         plane = self._plane()
@@ -474,7 +397,7 @@ class TestRejections(unittest.TestCase):
     def test_a_plane_with_no_horizon_map_is_refused(self):
         """Every plane's map is required: a producer bakes it at export, and
         leaves out a plane it cannot bake rather than publish it without."""
-        plane = _maya_plane_record(_stamps(horizon=False))
+        plane = _plane_record(_stamps(horizon=False))
         self.assertNotIn("horizon", plane)
         res = ShadowRecord.validate(_payload([plane]))
         self.assertEqual(res.errors, ["planes[0].missing required key 'horizon'"])
@@ -546,7 +469,7 @@ class TestRejections(unittest.TestCase):
         refuses it whole (``SceneRecords.problems``)."""
         v2 = {
             k: v
-            for k, v in _maya_plane_record(_stamps()).items()
+            for k, v in _plane_record(_stamps()).items()
             if k not in ("silhouette", "falloff_power", "fade_height", "source_ramp")
         }
         v2.update(type="projected", texture="Lamp_shadow.png", atlas="atlas.png")

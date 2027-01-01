@@ -14,16 +14,14 @@ import unittest
 
 import numpy as np
 
+import pythontk as ptk
 from pythontk.file_utils.usd.layers import UsdLayers
 from pythontk.file_utils.usd.materials import _FLIP_V, UsdMaterials
 
 _HAVE = UsdLayers.available()
 
 #: A valid 1 x 1 PNG.
-PNG_BYTES = bytes.fromhex(
-    "89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c489"
-    "0000000d4944415478da63fccfc0f01f0005050202b8bcf3ed0000000049454e44ae426082"
-)
+PNG_BYTES = ptk.ImgUtils.encode_png(bytes((255, 255, 255, 255)), 1, 1)
 _HERE = os.path.dirname(os.path.abspath(__file__))
 
 #: Every feature the record states, once.

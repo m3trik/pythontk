@@ -46,13 +46,18 @@ resolves headlessly.
 
 from __future__ import annotations
 
+import contextlib
 import os
 from dataclasses import dataclass, field
 from typing import (
     Any,
     Callable,
+    ContextManager,
     Dict,
+    Iterator,
     List,
+    Mapping,
+    NamedTuple,
     Optional,
     Sequence,
     Tuple,
@@ -63,6 +68,7 @@ from pythontk.core_utils.app_launcher import AppLauncher
 from pythontk.core_utils.logging_mixin import LoggingMixin
 from pythontk.core_utils.handoff import script_template, script_tool
 from pythontk.core_utils.handoff.handoff_scope import HandoffScope
+from pythontk.file_utils._file_utils import FileUtils
 from pythontk.file_utils.usd._usd import USD_EXTENSIONS
 
 if TYPE_CHECKING:  # import-time only: the runtime import is deferred into the body
@@ -94,16 +100,59 @@ CARRIER_BY_EXTENSION: Dict[str, str] = {
 #: The request param that picks how a hand-off treats the RIG LOGIC driving what
 #: it carries (constraints, IK, drivers, expressions -- what neither carrier has
 #: a form for). A vocabulary like the carrier's: one spelling for every panel and
-#: every producer, and a bridge declares nothing -- every hand-off offers all four.
+#: every producer, and a bridge declares nothing -- every hand-off offers them all.
 RIG_MODE_PARAM = "RIG_MODE"
+#: How the receiving import thins the keys a transfer baked, beside the rig's mode:
+#: ``None`` keeps every key (a transfer's default), ``True`` is Optimize Keys at its
+#: default level, or a level by name (``ForeignSceneHost.normalize_optimize_level``).
+REDUCE_KEYS_PARAM = "REDUCE_KEYS"
 #: In order, because the FIRST is what an undecided request gets (like
-#: :attr:`HandoffBridge.carriers`): ``auto`` and ``bake`` carry the motion the rig
-#: makes, as keys, and name its apparatus for the reader to drop; ``rig`` carries
-#: the rig as a RigGraph beside that same motion, so the reader builds what it can
-#: and keeps the keys of what it cannot (it never carries less than ``bake``);
-#: ``raw`` leaves the apparatus in too. The engine is
+#: :attr:`HandoffBridge.carriers`): ``rig`` carries the rig as a RigGraph beside the
+#: motion it makes, so the reader builds it; ``bake`` carries that motion as keys and
+#: names the apparatus for the reader to drop; ``raw`` leaves the apparatus in, its
+#: logic gone. A bake is the caller's choice, never a default: a rig with one part
+#: keyed answers its controls nowhere. The engine is
 #: :mod:`pythontk.core_utils.engines.rig_graph`.
-RIG_MODES: Tuple[str, ...] = ("auto", "bake", "rig", "raw")
+RIG_MODES: Tuple[str, ...] = ("rig", "bake", "raw")
+
+
+class RigChoice(NamedTuple):
+    """What a person may have done with a rig as its scene crosses: its *name*, the
+    mode the engine takes (:data:`RIG_MODES`), how the keys baked are thinned
+    (:data:`REDUCE_KEYS_PARAM`), and its words: *text* takes ``{verb}`` (the act:
+    "Convert", "Send"), *note* ``{where}`` the rig is rebuilt ("here", "in <app>")."""
+
+    name: str
+    rig_mode: str
+    reduce_keys: Optional[str]
+    text: str
+    note: str
+
+
+#: The choices, in the order offered, wherever a person is asked. ``"extremes"`` is
+#: Optimize Keys at the level made for a bake.
+RIG_CHOICES: Tuple[RigChoice, ...] = (
+    RigChoice(
+        "rig", "rig", None, "Transfer the rig",
+        "Rebuilt {where} as editable relationships where it can be; what cannot be keeps its "
+        "motion as keys. Keys as set: nothing thinned.",
+    ),
+    RigChoice(
+        "bake", "bake", None, "Bake to keys",
+        "Every frame of what the rig moves keyed, the rig's own objects (controls, helpers) left "
+        "behind; nothing thinned.",
+    ),
+    RigChoice(
+        "bake_optimize", "bake", "extremes", "Bake to keys + optimize",
+        "Baked and the rig left behind, then Optimize Keys at Extremes: each curve's shape in "
+        "its fewest keys, a channel that never leaves its default unkeyed.",
+    ),
+    RigChoice(
+        "raw", "raw", None, "{verb} raw",
+        "The rig's own objects kept as plain objects, their logic lost; the motion it made keyed "
+        "on what it drove.",
+    ),
+)  # fmt: skip
 
 
 # --------------------------------------------------------------------------- specs
@@ -128,6 +177,12 @@ class AppSpec:
     #: cache is derived state, not a field: it stays out of ``__eq__``/``__hash__``
     #: so a spec that has probed still compares equal to one that hasn't.
     _CACHE_ATTR = "_resolved_path"
+
+    @property
+    def key(self) -> str:
+        """The app's name as a machine's settings spell it (``programs`` of
+        :meth:`pythontk.RemoteWorkspace.hosts`): lowercase, no spaces."""
+        return self.name.lower().replace(" ", "_")
 
     def resolve(self) -> Optional[str]:
         """Resolve the executable, first hit wins (env -> find_app -> install scan).
@@ -312,6 +367,10 @@ class HandoffBridge(LoggingMixin):
     _SCRATCH_STORE_KEY = "_scratch_store"
     _SCRATCH_ROOT_KEY = "_scratch_root"
 
+    #: The scene records this run's file went without, by key, each with why
+    #: (``ExportSnapshot.lost``), as :meth:`_published` found them.
+    _lost_records: Mapping[str, str] = {}
+
     def __init__(self, app_path: Optional[str] = None):
         super().__init__()
         self._app_path = app_path
@@ -438,6 +497,8 @@ class HandoffBridge(LoggingMixin):
 
         Returns the deliverer's result dict on success, or ``None`` on a handled
         failure (always logged). ``objects=None`` uses the host's current selection.
+        A send that went without a scene record it could not state says so last,
+        and names it under the result's ``lost_records``.
         Extra keyword args ride along in :attr:`HandoffRequest.extras`.
         """
         request = HandoffRequest(
@@ -452,6 +513,7 @@ class HandoffBridge(LoggingMixin):
         self, objects: Optional[List[Any]], request: HandoffRequest
     ) -> Optional[Dict[str, Any]]:
         """The invariant skeleton; the public ``send()`` wrappers funnel through here."""
+        self._lost_records = {}
         resolved = self._resolve_objects(objects)
         if self.requires_objects and not resolved:
             self.logger.error(f"No valid objects supplied for '{request.mode}'.")
@@ -508,10 +570,16 @@ class HandoffBridge(LoggingMixin):
             deliverer = self._deliverer_for(request)
             if deliverer is not None and deliverer.consumes:
                 self._release_payload(payload.primary)
+            if self._lost_records:
+                ingested["lost_records"] = list(self._lost_records)
+                self.logger.warning(
+                    f"Done, without {', '.join(self._lost_records)}: "
+                    + " ".join(self._lost_records.values())
+                )
         return ingested
 
     def _tool(self, request: HandoffRequest) -> "script_tool.ScriptTool":
-        """What shapes *request*'s payload and takes its result: the bridge alone
+        """A hook. What shapes *request*'s payload and takes its result: the bridge alone
         (:meth:`_produce`, :meth:`_ingest`). A bridge that runs scripts answers
         with the tool the script names (``ScriptLaunchBridge.tool``).
 
@@ -525,7 +593,7 @@ class HandoffBridge(LoggingMixin):
         return (self.deliverers or {}).get(request.mode) or self.deliverer
 
     def _preflight(self, objects: List[Any], request: HandoffRequest) -> bool:
-        """Validate the request before producing. Delegates to the deliverer.
+        """A hook. Validate the request before producing. Delegates to the deliverer.
 
         A bridge with no deliverer for the mode and no ``_deliver`` of its own
         has nowhere to send the payload, so it refuses here, before the export
@@ -548,7 +616,7 @@ class HandoffBridge(LoggingMixin):
     def _deliver(
         self, payload: Payload, request: HandoffRequest
     ) -> Optional[Dict[str, Any]]:
-        """Hand the produced *payload* to the target app via the deliverer strategy."""
+        """A hook. Hand the produced *payload* to the target app via the deliverer strategy."""
         deliverer = self._deliverer_for(request)
         if deliverer is None:
             raise NotImplementedError(
@@ -668,6 +736,54 @@ class HandoffBridge(LoggingMixin):
         os.makedirs(target, exist_ok=True)
         return target
 
+    # ------------------ What a producer writes ------------------------------
+    def _run_output(self, request: HandoffRequest, name: str) -> Tuple[str, str]:
+        """``(folder, file stem)`` this run writes under, the folder created: the
+        *request*'s ``output_dir`` / ``output_name``, else its scratch and *name*. Both
+        are put on the request, so what delivers reads the ones that were produced."""
+        folder = request.get("output_dir") or self._scratch_dir(request, "handoff")
+        os.makedirs(folder, exist_ok=True)
+        name = request.get("output_name") or name
+        request.extras.update(output_dir=folder, output_name=name)
+        return folder, name
+
+    def _model_payload(self, request: HandoffRequest, name: str, write: Callable[[str], Any]) -> Optional[Payload]:
+        """The payload of this run's model, which *write* exports to the path it is handed
+        (:meth:`_run_output`, in the *request*'s carrier); ``None`` for a failure, said."""
+        folder, name = self._run_output(request, name)
+        path = os.path.join(folder, f"{name}{self.payload_extension(request)}")
+        written = self._write_model(self.carrier(request).upper(), path, lambda: write(path))
+        return Payload(primary=path) if written else None
+
+    def _write_model(self, what: str, path: str, write: Callable[[], Any], count: str = "") -> bool:
+        """Run *write*, which exports *what* (named as in a sentence, *count* saying how
+        much of it) to *path*, and say so. ``False`` when it raised: a handled failure,
+        said, for a producer to act on."""
+        self.logger.info(f"Exporting {what}{f' ({count})' if count else ''} ...")
+        what = what[:1].upper() + what[1:]
+        try:
+            write()
+        except Exception as e:  # noqa: BLE001 - an exporter raises what it likes
+            self.logger.error(f"{what} export failed: {e}")
+            return False
+        self._say_written(what, path)
+        return True
+
+    def _write_sidecar(self, what: str, path: str, data: Any) -> None:
+        """Write *data* as JSON to *path*, beside the model it goes with, and say so."""
+        FileUtils.write_json(path, data)
+        self._say_written(what, path)
+
+    def _add_sidecar(self, payload: Payload, key: str, ending: str, what: str, data: Any) -> Payload:
+        """*payload* with *data* written beside its model (:meth:`_write_sidecar`), in the
+        model's name with *ending* in place of its extension; the path is the extra *key*."""
+        payload.extras[key] = f"{os.path.splitext(payload.primary)[0]}{ending}"
+        self._write_sidecar(what, payload.extras[key], data)
+        return payload
+
+    def _say_written(self, what: str, path: str) -> None:
+        self.logger.info(f"{what} written: {self.logger.log_link(path, 'open', path=path)}")
+
     def _delivered_paths(self, result: Optional[Dict[str, Any]]) -> List[str]:
         """Paths this run DELIVERED, for the scoped-scratch guard.
 
@@ -685,12 +801,8 @@ class HandoffBridge(LoggingMixin):
         root = request.extras.pop(self._SCRATCH_ROOT_KEY, None)
         if store is None or store.policy != "scoped" or not root:
             return
-        anchor = os.path.normcase(os.path.abspath(root))
         for path in self._delivered_paths(result):
-            if not path:
-                continue
-            resolved = os.path.normcase(os.path.abspath(str(path)))
-            if resolved == anchor or resolved.startswith(anchor + os.sep):
+            if path and FileUtils.is_under(os.path.abspath(str(path)), os.path.abspath(root)):
                 self.logger.warning(
                     f"Scratch folder kept: this run's output landed inside it, "
                     f"so it holds the only copy. Move what you need somewhere "
@@ -940,6 +1052,43 @@ class HandoffBridge(LoggingMixin):
     ) -> Optional[Payload]:  # pragma: no cover
         """Build and return the :class:`Payload` (``None`` aborts the hand-off)."""
         raise NotImplementedError
+
+    @contextlib.contextmanager
+    def _published(self, bracket: ContextManager[Any]) -> Iterator[Any]:
+        """*bracket* around a send's write, one that does not open stopping the
+        send in words that say so: a file is written with what the scene says
+        now, or not at all, never with the records of an earlier publish.
+
+        An error of the write inside the block goes on as it was raised. A
+        record the publish lost is the run's to name (:attr:`_lost_records`).
+
+        Parameters:
+            bracket: The host's export bracket, opened with the send's context
+                (its ``FbxUtils.export_prepared``); what it yields is yielded.
+        """
+        with contextlib.ExitStack() as opened:
+            try:
+                snapshot = opened.enter_context(bracket)
+            except Exception as error:
+                raise self.unpublished(error, "sent") from error
+            if snapshot is not None:  # a send that carries no record publishes none
+                self._lost_records = {**self._lost_records, **snapshot.lost}
+            yield snapshot
+
+    @staticmethod
+    def unpublished(error: BaseException, undone: str) -> RuntimeError:
+        """The error that stops a write whose scene records could not be
+        published: why, and what was not done for it. Raise it ``from`` *error*.
+
+        Parameters:
+            error: What the publish raised.
+            undone: What did not happen: ``"sent"`` for a hand-off,
+                ``"written"`` for an export.
+        """
+        return RuntimeError(
+            f"The scene's records could not be published, so nothing was {undone}: "
+            f"{type(error).__name__}: {error}"
+        )
 
     def _ingest(
         self,

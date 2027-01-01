@@ -114,6 +114,23 @@ class AtomicWriteText(unittest.TestCase):
         self.assertTrue(name.startswith("."), name)
         self.assertLessEqual(len(name), 25, name)
 
+    def test_a_typed_temp_ends_as_the_target_does(self):
+        """An application that saves by a file's extension is handed one it knows, and one a
+        killed write left is swept as any other is."""
+        parts = []
+
+        def write(part):
+            parts.append(part)
+            with open(part, "w", encoding="utf-8") as f:
+                f.write("a scene")
+
+        stale = os.path.join(self.dir, ".atomic_deadbeef.part.ma")
+        write(stale)
+        os.utime(stale, (1, 1))
+        FileUtils.atomic_write(os.path.join(self.dir, "scene.ma"), write, typed=True)
+        self.assertTrue(parts[1].endswith(".part.ma"), parts[1])
+        self.assertEqual(os.listdir(self.dir), ["scene.ma"])
+
     def test_creates_target_when_absent(self):
         path = os.path.join(self.dir, "new.txt")
         self.assertFalse(os.path.exists(path))

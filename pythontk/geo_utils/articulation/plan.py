@@ -56,6 +56,7 @@ from pythontk.geo_utils.articulation.model import (
     _ArticulationModelInternal,
 )
 from pythontk.geo_utils.articulation.record import ArticulationAnchor
+from pythontk.math_utils._math_utils import MathUtils
 from pythontk.math_utils.quaternion import Quaternion
 
 Vec = Tuple[float, float, float]
@@ -74,37 +75,6 @@ class _ArticulationPlanInternal(_ArticulationModelInternal):
     #: Below this cosine of its middle angle an xyz Euler reading is gimbal
     #: locked (Maya's threshold, measured: 1.00e-5 locks, 1.01e-5 does not).
     _GIMBAL = 1.0e-5
-
-    @staticmethod
-    def _mul(a: Sequence[float], b: Sequence[float]) -> Matrix:
-        """``a`` then ``b``: the matrix product ``a b`` (row vectors)."""
-        return [
-            a[r * 4] * b[c]
-            + a[r * 4 + 1] * b[4 + c]
-            + a[r * 4 + 2] * b[8 + c]
-            + a[r * 4 + 3] * b[12 + c]
-            for r in range(4)
-            for c in range(4)
-        ]
-
-    @staticmethod
-    def _inverse(m: Sequence[float]) -> Matrix:
-        """The inverse of the affine matrix *m* (any scale or shear)."""
-        a, b, c = m[0], m[1], m[2]
-        d, e, f = m[4], m[5], m[6]
-        g, h, k = m[8], m[9], m[10]
-        c00, c01, c02 = e * k - f * h, c * h - b * k, b * f - c * e
-        c10, c11, c12 = f * g - d * k, a * k - c * g, c * d - a * f
-        c20, c21, c22 = d * h - e * g, b * g - a * h, a * e - b * d
-        inv = 1.0 / (a * c00 + d * c01 + g * c02)
-        r = [
-            [c00 * inv, c01 * inv, c02 * inv],
-            [c10 * inv, c11 * inv, c12 * inv],
-            [c20 * inv, c21 * inv, c22 * inv],
-        ]
-        tx, ty, tz = m[12], m[13], m[14]
-        t = [-(tx * r[0][i] + ty * r[1][i] + tz * r[2][i]) for i in range(3)]
-        return [*r[0], 0.0, *r[1], 0.0, *r[2], 0.0, *t, 1.0]
 
     @staticmethod
     def _point(p: Sequence[float], m: Sequence[float]) -> List[float]:
@@ -218,7 +188,7 @@ class ArticulationPlan(_ArticulationPlanInternal):
                 f"Joint normal {list(normal)} runs along its aim {list(aim)}."
             )
         z = [c / n for c in z]
-        y = cls._cross(z, x)
+        y = MathUtils.cross_product(z, x)
         return [
             *x,
             0.0,
@@ -258,8 +228,8 @@ class ArticulationPlan(_ArticulationPlanInternal):
         index: Dict[int, int] = {}
         out = []
         for i, joint in enumerate(spec["joints"]):
-            local = cls._mul(
-                frames[joint["link"]], cls._inverse(frames[joint["parent"]])
+            local = MathUtils.flat_matrix_product(
+                frames[joint["link"]], MathUtils.flat_matrix_inverse(frames[joint["parent"]])
             )
             t, jo, q = cls._decompose(local)
             out.append(
@@ -333,6 +303,7 @@ class ArticulationPlan(_ArticulationPlanInternal):
         spec: Mapping[str, Any],
         name_of: Optional[Callable[[Mapping[str, Any]], str]] = None,
         unit_scale: float = 1.0,
+        paths_of: Optional[Callable[[str, Mapping[str, Any]], Mapping[str, List[str]]]] = None,
     ) -> Dict[str, Any]:
         """The rig's entry in the ``articulation`` record: its joints
         (:meth:`joint_records`, each on the identity anchor) and the parts a
@@ -348,17 +319,22 @@ class ArticulationPlan(_ArticulationPlanInternal):
                 holds them: the record is in meters (glTF's frame,
                 ``SceneRecords.FRAME``). 1 (the default) keeps the plan's own
                 units -- the ones a host's own solver poses its rig in.
+            paths_of: What the entry states beside the name of a joint (``"name"``
+                and the plan's joint) or of a part (``"node"`` and its link member):
+                its host's ``SceneStoreBase.record_paths``. Default: nothing.
         """
         name_of = name_of or (lambda member: member["name"])
+        paths_of = paths_of or (lambda field, item: {})
         grab = []
         for index, joint in enumerate(spec["joints"]):
             grab += [
-                {"node": name_of(m), "joint": index}
+                {"node": name_of(m), **paths_of("node", m), "joint": index}
                 for m in spec["links"][joint["link"]]
             ]
+        joints = zip(cls.joint_records(spec, unit_scale), spec["joints"])
         return {
             "name": spec["name"],
-            "joints": cls.joint_records(spec, unit_scale),
+            "joints": [{**entry, **paths_of("name", joint)} for entry, joint in joints],
             "grab": grab,
         }
 
@@ -669,7 +645,7 @@ class ArticulationPlan(_ArticulationPlanInternal):
         if joint is None:
             return None
         frame = cls.frame(joint["position"], joint["aim"], joint["normal"])
-        to_frame = cls._mul(inverse, cls._inverse(frame))
+        to_frame = MathUtils.flat_matrix_product(inverse, MathUtils.flat_matrix_inverse(frame))
         local = [cls._point(p, to_frame) for p in points(link)]
         centre = [
             0.5 * (min(p[i] for p in local) + max(p[i] for p in local))
@@ -686,7 +662,7 @@ class ArticulationPlan(_ArticulationPlanInternal):
         control``)."""
         joint = spec["joints"][end_index]
         link = cls.frame(joint["position"], joint["aim"], joint["normal"])
-        return cls._mul(link, cls._inverse(spec["end"]["frame"]))
+        return MathUtils.flat_matrix_product(link, MathUtils.flat_matrix_inverse(spec["end"]["frame"]))
 
     @classmethod
     def end_pivot_turn(
@@ -697,7 +673,7 @@ class ArticulationPlan(_ArticulationPlanInternal):
         control's frame (``(x, y, z, w)``)."""
         offset = cls.end_offset(spec, end_index)
         _t, _jo, turn = cls._decompose(offset)
-        pivot = cls._inverse(offset)[12:15]
+        pivot = MathUtils.flat_matrix_inverse(offset)[12:15]
         return (pivot[0], pivot[1], pivot[2]), (turn[0], turn[1], turn[2], turn[3])
 
     # ================================================================= edits
@@ -860,7 +836,7 @@ class ArticulationPlan(_ArticulationPlanInternal):
             "reason": joint.get("reason"),
         }
         current.update({k: v for k, v in fields.items() if v is not None})
-        planned = cls.plan_joint(current, joint["id"], cls._inverse(world))
+        planned = cls.plan_joint(current, joint["id"], MathUtils.flat_matrix_inverse(world))
         spec["joints"][spec["joints"].index(joint)] = planned
         return spec
 
@@ -972,14 +948,16 @@ class ArticulationPlan(_ArticulationPlanInternal):
         puts out for adjusting (:meth:`adjusted` reads them back)."""
         frames = cls.frames(spec)
         out = {
-            j["id"]: cls._mul(frames[j["link"]], cls._inverse(frames[j["parent"]]))
+            j["id"]: MathUtils.flat_matrix_product(
+                frames[j["link"]], MathUtils.flat_matrix_inverse(frames[j["parent"]])
+            )
             for j in spec["joints"]
         }
         index = cls.end_joint(spec)
         if index is not None:
             link = spec["joints"][index]["link"]
-            out[cls.END_KEY] = cls._mul(
-                spec["end"]["frame"], cls._inverse(frames[link])
+            out[cls.END_KEY] = MathUtils.flat_matrix_product(
+                spec["end"]["frame"], MathUtils.flat_matrix_inverse(frames[link])
             )
         return out
 
@@ -1011,7 +989,7 @@ class ArticulationPlan(_ArticulationPlanInternal):
             local = handles.get(key)
             if not local:
                 return None
-            return cls._mul(list(local), under)
+            return MathUtils.flat_matrix_product(list(local), under)
 
         for joint in out["joints"]:
             frame = placed(joint["id"], frames[joint["parent"]])

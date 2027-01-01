@@ -16,17 +16,20 @@ The same goes for what the two pipelines run and in what order -- the task
 order, which tasks each check reads, the combo tables the panels offer
 (:class:`ExportProfile`'s run tables) -- and for the per-run modes the export
 button's dict carries beside the tasks, which :class:`ExportRun` parses out
-of it and holds, frozen, for the length of the run.
+of it and holds, frozen, for the length of the run. And for the frame around a
+write of Export Scene, which runs no task (:meth:`ExportProfile.write_scene`).
 """
 
 from __future__ import annotations
 
+import contextlib
 import dataclasses
 import os
 import re
 from dataclasses import dataclass
 from typing import (
     Any,
+    Callable,
     ClassVar,
     Dict,
     FrozenSet,
@@ -630,6 +633,51 @@ class ExportProfile:
                 out.append("{" + cls.VERSION_TOKEN + "}")
         return "".join(out)
 
+    # ------------------------------------------------------------ Export Scene
+    #: The formats that carry animation: a file of one is written as the scene
+    #: rests, as the Scene Exporter's is.
+    ANIMATED_FORMATS: Tuple[str, ...] = ("fbx", "glb", "usd")
+
+    @classmethod
+    def write_scene(
+        cls,
+        host: Any,
+        file_path: str,
+        file_format: str,
+        options: Mapping[str, Any],
+        progress: Optional[Callable[..., Any]] = None,
+        *,
+        at_rest: Callable[[], Any],
+    ) -> str:
+        """The write behind each host's Export Scene (``EnvUtils.export_scene``):
+        *file_path*'s folder made, then the file written by the method that *host*'s
+        ``SCENE_WRITERS`` names for *file_format*.
+
+        Parameters:
+            host: What holds ``SCENE_WRITERS`` (format -> method name) and the methods,
+                each called with *file_path*, *options* and *progress*.
+            options: What the write includes. With ``include_animation`` a file of
+                :attr:`ANIMATED_FORMATS` is written inside *at_rest*.
+            progress: ``progress(text=...)``; ``None``: none is shown.
+            at_rest: The host's context that poses the scene at its first frame.
+
+        Returns:
+            *file_path*.
+
+        Raises:
+            ValueError: *host* writes no *file_format*; the writer's own errors otherwise.
+        """
+        writer = host.SCENE_WRITERS.get(file_format)
+        if writer is None:
+            raise ValueError(
+                f"Unknown export format {file_format!r}: expected one of {sorted(host.SCENE_WRITERS)}."
+            )
+        os.makedirs(os.path.dirname(os.path.abspath(file_path)), exist_ok=True)
+        moves = options.get("include_animation") and file_format in cls.ANIMATED_FORMATS
+        with at_rest() if moves else contextlib.nullcontext():
+            getattr(host, writer)(file_path, options, progress or (lambda *args, **kwargs: None))
+        return file_path
+
     # ------------------------------------------------------------ run tables
     # The Scene Exporter's declarative tables, written ONCE for both DCC
     # managers. Each ``TaskManager`` is decorated with :meth:`scoped_tables`,
@@ -952,6 +1000,20 @@ class ExportProfile:
         "OFF": None,
         "Strict": "strict",
         "New Nodes Pass": "additions",
+    }
+    #: Duplicate Names -- how wide the check looks for two nodes of one name,
+    #: narrowest first, each tier a superset of the one above it. The tiers
+    #: answer "whose name is load-bearing downstream?": the file keeps the
+    #: hierarchy, so a collision bites only where a consumer finds a node by its
+    #: FLAT name (sockets, skeleton bones, the animation and metadata bound by
+    #: node name). Plain groups collide harmlessly all the time, so they arrive
+    #: only under the strictest choice.
+    DUPLICATE_NAME_OPTIONS: Dict[str, Optional[str]] = {
+        "OFF": None,
+        "Locators": "locators",
+        "Locators & Joints": "joints",
+        "Connected & Animated": "connected",
+        "All Export Objects": "all",
     }
     #: Rows whose widget changed type, by objectName: ``(old signal, new
     #: signal, {old value: new value})``. A panel's saved state keys each value

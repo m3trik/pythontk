@@ -562,11 +562,12 @@ class _Takes:
             if not drop or len(drop) == len(present):
                 return None
             report = self._fm.drop_takes(path, names=drop)
-        except Exception:  # noqa: BLE001 - the write already happened
+        except Exception as error:  # noqa: BLE001 - the write already happened
             log.warning(
                 "The takes no shot names could not be dropped; the FBX ships "
-                "them beside the shot takes.",
-                exc_info=True,
+                "them beside the shot takes: %s",
+                error,
+                exc_info=not isinstance(error, ValueError),  # a file not read here: no fault
             )
             return None
         shipped = len(present) - len(report["takes"])
@@ -636,11 +637,12 @@ class _Takes:
                     part = self._fm._write_part(path, version, roots, footer_id, magic)
             if part is not None:
                 self._fm._promote(part, path)
-        except Exception:  # noqa: BLE001 - the write already happened
+        except Exception as error:  # noqa: BLE001 - the write already happened
             log.warning(
                 "The FBX's takes could not be fitted to what they hold; each "
-                "ships the window its writer declared.",
-                exc_info=True,
+                "ships the window its writer declared: %s",
+                error,
+                exc_info=not isinstance(error, ValueError),
             )
             return {}
         return windows
@@ -705,11 +707,12 @@ class _Takes:
                     return {}
                 part = self._fm._write_part(path, version, roots, footer_id, magic)
             self._fm._promote(part, path)
-        except Exception:  # noqa: BLE001 - the write already happened
+        except Exception as error:  # noqa: BLE001 - the write already happened
             log.warning(
                 "The FBX's takes could not be held: a take that moves nothing "
-                "may import as no clip.",
-                exc_info=True,
+                "may import as no clip: %s",
+                error,
+                exc_info=not isinstance(error, ValueError),
             )
             return {}
         log.debug(

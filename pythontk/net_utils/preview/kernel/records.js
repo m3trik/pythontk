@@ -23,13 +23,13 @@ export const SHOTS = Object.freeze({ key: 'animation', version: 3, since: '' });
 /** The `audio` record. @type {Readonly<GlbRecord>} */
 export const AUDIO = Object.freeze({ key: 'audio', version: 3, since: '' });
 /** The `lightmaps` record. @type {Readonly<GlbRecord>} */
-export const LIGHTMAPS = Object.freeze({ key: 'lightmaps', version: 4, since: 'pythontk 0.29.0' });
+export const LIGHTMAPS = Object.freeze({ key: 'lightmaps', version: 5, since: 'pythontk 0.33.0' });
 /** The `shadows` record. @type {Readonly<GlbRecord>} */
-export const SHADOWS = Object.freeze({ key: 'shadows', version: 4, since: 'pythontk 0.29.0' });
+export const SHADOWS = Object.freeze({ key: 'shadows', version: 5, since: 'pythontk 0.33.0' });
 /** The `articulation` record. @type {Readonly<GlbRecord>} */
-export const ARTICULATION = Object.freeze({ key: 'articulation', version: 2, since: '' });
+export const ARTICULATION = Object.freeze({ key: 'articulation', version: 3, since: 'pythontk 0.33.0' });
 /** The `render_effects` record. @type {Readonly<GlbRecord>} */
-export const VISIBILITY = Object.freeze({ key: 'render_effects', version: 3, since: 'pythontk 0.31.0' });
+export const VISIBILITY = Object.freeze({ key: 'render_effects', version: 4, since: 'pythontk 0.33.0' });
 /** The `rendering` record. @type {Readonly<GlbRecord>} */
 export const RENDERING = Object.freeze({ key: 'rendering', version: 1, since: '' });
 /** Every record a GLB carries on its data_export node (CARRIER).
@@ -53,8 +53,10 @@ export const RETIRED_BLOCK_KEYS = Object.freeze(['animation_web', 'lightmap_web'
  * the first in node order (SceneStoreBase.reader_values). `since` is the
  * release whose writer first put a GLB's records on these nodes, the
  * cure named to a file written before, which no reader reads.
- * @type {Readonly<{name: string, converterRoot: string, number: string, since: string}>} */
-export const CARRIER = Object.freeze({ name: 'data_export', converterRoot: 'RootNode', number: '[0-9]+|\\.[0-9]+', since: 'pythontk 0.30.0' });
+ * `id` is the extra an object holds the id in that records point at it by
+ * (SceneRecords.OBJECT_ID).
+ * @type {Readonly<{name: string, converterRoot: string, number: string, id: string, since: string}>} */
+export const CARRIER = Object.freeze({ name: 'data_export', converterRoot: 'RootNode', number: '[0-9]+|\\.[0-9]+', id: 'data_export_id', since: 'pythontk 0.30.0' });
 /**
  * The files the lightmaps record names (its maps, its probe and the probe's
  * highlight copies), those the shadows record names (each plane's horizon
@@ -148,10 +150,11 @@ export const LIGHTMAP_UV_SET = 1;
 /**
  * One baked object: the node it lights and how its lightmap is read.
  * @typedef {object} LightmapEntry
- * @property {string} name The object's node name as the file spells it, namespace included ('NS:leaf'): the join key to the imported node, which a reader whose import drops the namespace matches by the name after the last ':'.
+ * @property {string} name The object's node name, namespace included ('NS:leaf'): a label.
+ * @property {string} [name_id] The id the object carries in the file; absent: the file does not hold it.
  * @property {string} map The lightmap image's file name, no folder; the deliverable carries the image under that name (an FBX embeds it).
  * @property {[number, number, number, number]} scaleOffset Its rect in the map, [scaleX, scaleY, offsetX, offsetY]: read at uv * [scaleX, scaleY] + [offsetX, offsetY], [1, 1, 0, 0] for a map of its own.
- * @property {string[]} hierarchy Its node's path from the scene root, each name from the root down and its own last, namespaces kept: what tells apart objects that share a name.
+ * @property {string[]} hierarchy Its node's path from the scene root, each name from the root down and its own last, namespaces kept: a label, as the name is.
  */
 
 /**
@@ -181,9 +184,10 @@ export const LIGHTMAP_UV_SET = 1;
  */
 
 /**
- * A mesh node, named as an `objects` entry names its object.
+ * A mesh node, pointed at as an `objects` entry points at its object.
  * @typedef {object} LightmapNode
- * @property {string} name The node's name as the file spells it, namespace included.
+ * @property {string} name The node's name: a label.
+ * @property {string} [name_id] The id the node carries in the file; absent: the file does not hold it.
  * @property {string[]} hierarchy Its path from the scene root: each name from the root down, its own last.
  */
 
@@ -198,13 +202,16 @@ export const LIGHTMAP_UV_SET = 1;
  */
 
 /**
- * One shadow plane of the record: its nodes by name, its horizon map, the
+ * One shadow plane of the record: its nodes, its horizon map, the
  * placement's inputs (pythontk `ShadowProjection.model`) and its fade's
  * terms (`ShadowProjection.fade`).
  * @typedef {object} ShadowPlane
- * @property {string} name The plane mesh node's name, namespace included: the join key to the imported plane (where an import drops namespaces, the part after the last ':' joins).
+ * @property {string} name The plane mesh node's name, namespace included: a label.
+ * @property {string} [name_id] The id the plane carries in the file; absent: the file does not hold it.
  * @property {string} source The name of the node the shadow is cast from, or an empty string when it has none.
+ * @property {string} [source_id] The id the source carries in the file; absent: the file does not hold it.
  * @property {string} contact The name of the node the shadow is anchored to, at the footprint's center on the target's underside, or an empty string when it has none.
+ * @property {string} [contact_id] The id the contact carries in the file; absent: the file does not hold it.
  * @property {number} intensity The shadow's overall darkness, 0 to 1: the fade's ceiling.
  * @property {'point'|'directional'} source_type point: the source shines from its position; directional: along one direction, wherever it stands (a sun).
  * @property {number} source_size A positional source's diameter, in meters, which softens the shadow's edge (0 for a sharp edge, and for a directional source).
@@ -271,7 +278,7 @@ export const LIGHTMAP_UV_SET = 1;
  */
 
 /**
- * One joint of the record: its pose, joined to its node by name.
+ * One joint of the record: its pose, and the node it poses.
  * @typedef {object} ArticulationJoint
  * @property {number|null} parent An earlier joint's index, or null for a root (its parent is the rig's space): the joint chain a reader poses the part from, whatever node its part hangs under.
  * @property {[number, number, number]} t The rest translate in the parent joint's frame, in meters as glTF frames the file: an FBX's own value x 0.01 whatever its UnitScaleFactor, a GLB node's local exactly (a scale a node above carries scales it). A reader whose import converts the file's unit into the locals (an FBX importer applying its UnitScaleFactor) scales it by that conversion x 100.
@@ -279,7 +286,8 @@ export const LIGHTMAP_UV_SET = 1;
  * @property {ArticulationAnchor} anchor The frame the channels turn and slide in, in the rest frame: the part poses as rest . anchor . pose(channels) . anchor^-1 (the identity: rest . pose(channels)).
  * @property {'xyz'|'yzx'|'zxy'|'xzy'|'yxz'|'zyx'} rotate_order The order the rotation channels compose in; the first letter applies first.
  * @property {ArticulationChannel[]} channels The channels it turns or slides on, in state order.
- * @property {string} name The joint node's name: the join key to the imported transform.
+ * @property {string} name The joint node's name: a label.
+ * @property {string} [name_id] The id the joint's node carries in the file; absent: the file does not hold it.
  */
 
 /**
@@ -303,7 +311,8 @@ export const LIGHTMAP_UV_SET = 1;
 /**
  * A part a hand grabs, and the joint it rides.
  * @typedef {object} ArticulationGrab
- * @property {string} node The part's node name; a runtime resolves it under its joint's node.
+ * @property {string} node The part's node name: a label.
+ * @property {string} [node_id] The id the part carries in the file; absent: the file does not hold it.
  * @property {number} joint The index of the joint the part rides.
  */
 
@@ -323,7 +332,8 @@ export const LIGHTMAP_UV_SET = 1;
  * One node's effect settings: the highlight's color stops. A node whose
  * curves need no setting has no entry.
  * @typedef {object} RenderEffectsTrack
- * @property {string} node The node's name as its host names it, as its curves' 'target' names it: a reader joins a node by it, the exact name first, then the one node of its leaf (after the last ':'), a tie never guessed.
+ * @property {string} node The node's name as its host names it: a label.
+ * @property {string} [node_id] The id the node carries in the file; absent: the file does not hold it.
  * @property {[number, number, number]} [highlight_color] The highlight's color at 1.0, linear RGB; absent for the default (white).
  * @property {[number, number, number]} [highlight_color_dim] The highlight's color at 0.0, linear RGB; absent for the default (black).
  */
@@ -353,7 +363,8 @@ export const LIGHTMAP_UV_SET = 1;
  * start, pinned at both of the take's ends.
  * @typedef {object} RenderEffectsCurve
  * @property {string} clip The take that plays it, as an audio cue names its clip: the file's take of that name, matched ignoring case; '' in a file with no shots, whose one take is the clip.
- * @property {string} target What it animates: a node, as its host names it, for a node channel; a material, as the delivered material is named, for a material channel. Joined by name: the exact name first, then the one of its leaf (after the last ':'), a tie never guessed.
+ * @property {string} target What it animates: a node, as its host names it, for a node channel; a material, as the delivered material is named, for a material channel. A material joins by its name (exactly, else the one of its leaf after the last ':', a tie never guessed); a node by 'target_id', its name a label.
+ * @property {string} [target_id] The id the node carries in the file, stated for a node channel alone; absent: the file does not hold it.
  * @property {string} channel The channel: a node's 'visibility' (shown at 1, hidden at 0), 'opacity' (its subtree's materials' alpha, 0..1) or 'highlight' (an added glow, 0..1); a material's 'emission' (its emission's weight, 0..1) or 'tint_r', 'tint_g', 'tint_b' (the tint its emission color is multiplied by, linear RGB).
  * @property {*[][]} keys [seconds from the take's start, value, interpolation] per key, in time order from 0: the interpolation, 'step' or 'linear', is the segment's after the key (the value held, or met linearly at the next key); two keys at one time are a jump. The first key is at 0 and the last at the take's end.
  */

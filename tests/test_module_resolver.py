@@ -11,6 +11,7 @@ import tempfile
 import textwrap
 import types
 from pathlib import Path
+from unittest import mock
 
 from conftest import BaseTestCase
 
@@ -81,6 +82,29 @@ class ModuleResolverBootstrapTests(_TempPackageCase):
         tree = ModuleAttributeResolver._read_module_ast("resolver_pkg_bom.bom")
         self.assertIsNotNone(tree)
         self.assertEqual([n.name for n in tree.body], ["Bom"])
+
+    def test_a_module_is_found_without_the_call_python_removed(self) -> None:
+        """Python 3.14 has no ``pkgutil.get_loader``: every package here boots
+        through this read, so one call to it and none can be imported."""
+        from pythontk.core_utils.module_resolver import ModuleAttributeResolver
+
+        self._make_package(
+            "resolver_pkg_found", init_body="", modules={"one.py": "class One: pass"}
+        )
+        gone = mock.Mock(side_effect=AttributeError("get_loader"))
+        with mock.patch("pkgutil.get_loader", gone, create=True):
+            tree = ModuleAttributeResolver._read_module_ast("resolver_pkg_found.one")
+        self.assertEqual([n.name for n in tree.body], ["One"])
+
+    def test_a_module_that_cannot_be_read_has_no_tree(self) -> None:
+        """No such module, a built-in one, and one made by hand (no spec)."""
+        from pythontk.core_utils.module_resolver import ModuleAttributeResolver
+
+        by_hand = types.ModuleType("resolver_made_by_hand")
+        with mock.patch.dict(sys.modules, {by_hand.__name__: by_hand}):
+            for name in ("resolver_no_such_module", "sys", by_hand.__name__):
+                with self.subTest(name):
+                    self.assertIsNone(ModuleAttributeResolver._read_module_ast(name))
 
     def test_bootstrap_exposes_classes_and_methods(self) -> None:
         pkg = self._make_package(

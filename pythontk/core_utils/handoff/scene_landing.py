@@ -3,7 +3,7 @@
 """One import's landing: the steps every importer runs, declared once.
 
 A file comes into an open scene in steps: the scene itself, what its document says
-beside it (materials, lights, a rig), the clock, thinner keys, the records. Each
+beside it (materials, lights), the rig its file states, the clock, thinner keys, the records. Each
 importer once sequenced those by hand, so the order, the gates, the stop rule and
 the wording of a step that failed were written once per importer.
 
@@ -20,6 +20,7 @@ from __future__ import annotations
 import logging
 from typing import Any, Callable, Dict, List, Mapping, NamedTuple, Optional, Tuple, Union
 
+from pythontk.core_utils.cancel_scope import OperationCancelled
 from pythontk.core_utils.handoff.manifest import HandoffManifest
 from pythontk.core_utils.handoff.manifest_plan import ManifestPlan
 
@@ -59,6 +60,7 @@ class _SceneLandingInternal:
     manifest: Any
     logger: Any
     landed: bool
+    _at: Tuple[int, int]
 
     @staticmethod
     def _holds_records(landing: "SceneLanding") -> bool:
@@ -76,6 +78,7 @@ class _SceneLandingInternal:
 
         def report(done: int, total: int, text: str) -> Any:
             nonlocal asked
+            self._at = done, total
             answer = progress(done, total, text) if progress is not None else None
             if answer is not False or not self.landed:
                 return answer
@@ -105,25 +108,33 @@ class SceneLanding(_SceneLandingInternal):
         ValueError: *parts* or *labels* names a step :attr:`STEPS` does not hold.
     """
 
-    #: The name of the step that brings the scene in: before it a stop is obeyed,
-    #: with nothing imported; from it on the landing finishes.
+    #: The name of the step that brings the scene in: until it is done a stop is obeyed,
+    #: with nothing imported; from then on the landing finishes.
     SCENE = "scene"
     #: Every step an importer may have, in the order written within a stage.
     STEPS: Tuple[LandingStep, ...] = (
         # The file's own nodes, and the importer's repairs of them (:meth:`attempt`).
         LandingStep(SCENE, "import", "Importing the scene", best_effort=False),
-        LandingStep("types", "import", "Tagging groups and locators", section=HandoffManifest.TRANSFORMS),
-        LandingStep("curves", "import", "Drawing curves at their size", section=HandoffManifest.CURVES),
         LandingStep("materials", "import", "Rebuilding materials", section=HandoffManifest.MATERIALS),
         LandingStep("clock", "clock", "Adopting the scene clock", asks="adopt_clock"),
-        LandingStep("visibility", "visibility", "Hiding what the sender's screen does not show", section=HandoffManifest.VISIBILITY),
         LandingStep("lights", "lights", "Building the lights", section=HandoffManifest.LIGHTS),
-        # What a section holds inside is its engine's to say, so the importer answers.
-        LandingStep("channels", "channels", "Keying custom attributes", asks="channels"),
-        LandingStep("rig", "rig", "Building the rig", section=HandoffManifest.RIG),
-        LandingStep("machinery", "machinery", "Removing the baked rig", section=HandoffManifest.MACHINERY),
+        LandingStep("sky", "lights", "Lighting the world", asks="sky"),
+        # The file states its rig: the importer reads it, and says whether there is one to build or strip.
+        LandingStep("rig", "rig", "Building the rig", asks="rig"),
+        LandingStep("machinery", "machinery", "Removing the baked rig", asks="machinery"),
+        # What the rig left loose in the world, once nothing more of it goes.
+        LandingStep("root", "machinery", "Hanging the rig from its root", asks="rig"),
+        # A rig is built on a node's angles; what is keyed by none is then keyed as it was.
+        LandingStep("turns", "machinery", "Keying the quaternions", asks="turns"),
         LandingStep("keys", "keys", "Reducing baked keys", asks="reduce_keys"),
         LandingStep("records", "records", "Landing the scene data", asks="scene_data", when=_SceneLandingInternal._holds_records),
+        LandingStep("parked", "records", "Parking the keys kept beside", asks="parked"),
+        # What plays is settled: each channel's layers take the place of what they play together.
+        LandingStep("layers", "records", "Layering the animation", asks="layers"),
+        # What plays each channel plays it in the end: its node's limits hold it as it does.
+        LandingStep("limits", "records", "Holding the limits", asks="limits"),
+        # Each action is as it will be: those of one clip become one, by its name.
+        LandingStep("clips", "records", "Naming the actions", asks="clips"),
         LandingStep("settle", "records", "Settling the records carriers"),
         LandingStep("media", "records", "Moving the textures out of temp", asks="media_home"),
     )
@@ -150,8 +161,10 @@ class SceneLanding(_SceneLandingInternal):
         self.objects: List[Any] = []
         #: What one part leaves for another, under a name the two share.
         self.kept: Dict[str, Any] = {}
-        #: Whether the scene step has begun.
+        #: Whether the scene step is done.
         self.landed = False
+        self._report: Optional[Progress] = None  # the running landing's, under the stop rule
+        self._at = 0, 1  # where the bar stands: what the last report said
 
     @staticmethod
     def adopts(asked: Union[bool, str, None], has_content: Callable[[], bool]) -> bool:
@@ -192,18 +205,30 @@ class SceneLanding(_SceneLandingInternal):
         """Run the plan; return what the import made.
 
         Parameters:
-            progress: ``progress(done, total, text) -> bool``, called before each step
-                and once at the end. ``False`` before the scene lands stops the import
-                with nothing imported; once it has landed, the landing finishes and
-                the request is said once.
+            progress: ``progress(done, total, text) -> bool``, called before each step,
+                by a part that reports from inside its own (:meth:`tell`), and once at the
+                end. ``False`` before the scene has landed stops the import with nothing
+                imported; once it has, the landing finishes and the request is said once.
             done_label: The text of the last report; None makes none.
 
         Raises:
             pythontk.OperationCancelled: *progress* asked to stop before the scene landed.
             Exception: Whatever a step that is not ``best_effort`` raised.
         """
-        self.plan().run(progress=self._heard(progress), done_label=done_label)
+        self._report = self._heard(progress)
+        self.plan().run(progress=self._report, done_label=done_label)
         return self.objects
+
+    def tell(self, text: str) -> None:
+        """Report *text* from inside a step, at that step's place on the bar and under the
+        same stop rule as the reports between steps (:meth:`run`).
+
+        Raises:
+            pythontk.OperationCancelled: *progress* asked to stop, and the scene has not
+                landed: the scene's part takes back what it made and lets this out.
+        """
+        if self._report is not None and self._report(*self._at, text) is False:
+            raise OperationCancelled(f"Import stopped: {text}")
 
     def attempt(self, what: str, step: Callable[[], Any]) -> Any:
         """Run *step*, a piece of a part whose failure must not cost the rest of it:
@@ -215,11 +240,12 @@ class SceneLanding(_SceneLandingInternal):
             return None
 
     def _bound(self, step: LandingStep, part: Part) -> Callable[[], Any]:
-        """*part* as the plan calls it; the scene step marks the landing begun."""
+        """*part* as the plan calls it; the scene step, done, marks the scene landed."""
 
         def apply() -> Any:
+            made = part(self)
             if step.name == self.SCENE:
                 self.landed = True
-            return part(self)
+            return made
 
         return apply

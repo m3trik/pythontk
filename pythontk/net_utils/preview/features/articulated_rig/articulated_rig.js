@@ -11,12 +11,11 @@
   one layout, two containers), in glTF's frame (metres). This script is the
   runtime half:
 
-    load   read the record; resolve each rig's joints by name over every node
-           of the file, as one assignment, and each grabbed part by name under
-           its joint's node (kernel/resolve.js, the rule every record's reader
-           shares: exactly, else by the name after the last ':'; a name two
-           nodes answer binds neither, and its rig is not posed); build each
-           rig's model; register every grabbed part with the page's
+    load   read the record; find each rig by the id its first joint carries
+           (each node that does: a rig the file holds twice is two), and its
+           other joints and grabbed parts by theirs, the nearest to it
+           (kernel/extras.js nodesOf; a rig one of whose joints no node, or no
+           one node, is, is not posed); build each rig's model; register every grabbed part with the page's
            `viewer.grab`, and show each rig's section of the Rig window (a
            slider per channel, the joints' values, Reset, Return to
            animation, joint axes).
@@ -47,10 +46,9 @@
              or bridge.push(scripts=["articulated_rig"]).
 */
 
-import { readBlock, recordsOf } from '../../kernel/extras.js';
+import { nodesOf, readBlock, recordsOf, unmet } from '../../kernel/extras.js';
 import { norm, qmul } from '../../kernel/math.js';
 import { ARTICULATION } from '../../kernel/records.js';
-import { indexNodes, resolveIndexed } from '../../kernel/resolve.js';
 import { ArticulationModel, ROTATE_CHANNELS } from './model.js';
 
 export { ArticulationModel, ROTATE_CHANNELS, ROTATE_ORDERS, TRANSLATE_CHANNELS } from './model.js';
@@ -67,27 +65,17 @@ function readRecord(parser) {
   return readBlock(recordsOf(parser?.json), ARTICULATION);
 }
 
-// The one node a resolution names, or null (absent, or a tie).
-const single = (found) => (found.nodes && found.nodes.length === 1 ? found.nodes[0] : null);
-
 /* ------------------------------------------------------------- the rigs --- */
 
 // A rig on screen: its model, its joints' nodes, each joint's frame (its
 // parent joint's node, or for a root the node it hangs under), the space each
-// joint's chain is solved in, and the state last posed. *found* is the
-// resolution of each of the rig's joints (resolve.js); *nameOf* names a node
-// as the file spells it. 'absent' for a rig none of whose joints is here.
+// joint's chain is solved in, and the state last posed. *first* is the node
+// its first joint is, by index; *nameOf* names a node as the file spells it.
 /** @param {import('../../kernel/records.js').ArticulationRig} record */
-function bindRig(THREE, json, record, found, resolve, nameOf) {
-  const joints = Array.isArray(record.joints) ? record.joints : [];
-  const tied = found.findIndex((entry) => entry.status === 'ambiguous');
-  if (tied >= 0) {
-    console.warn(`articulated_rig: ${record.name}: joint ${joints[tied]?.name} names several nodes (${found[tied].leaves.join(', ')}) -- ambiguous, the rig is not posed`);
-    return null;
-  }
-  const indices = found.map(single);
-  if (!joints.length || indices.every((index) => index === null)) return /** @type {'absent'} */ ('absent');
-  const nodes = indices.map((index) => (index === null ? null : resolve(index)));
+function bindRig(THREE, json, record, first, resolve, nameOf) {
+  const joints = record.joints;
+  const indices = joints.map((joint, i) => (i ? nodesOf(json, joint?.name_id, first)[0] : first));
+  const nodes = indices.map((index) => (index === undefined ? null : resolve(index)));
   const missing = joints.filter((_joint, i) => !nodes[i]).map((joint) => joint?.name);
   if (missing.length) {
     console.warn(`articulated_rig: ${record.name}: joints not in the scene: ${missing.join(', ')}`);
@@ -130,13 +118,10 @@ function bindRig(THREE, json, record, found, resolve, nameOf) {
       console.warn(`articulated_rig: ${record.name}: grab part ${entry?.node} rides no joint of the rig (${joint}); it is not grabbable`);
       continue;
     }
-    // A part by its name under its joint's node: a production assembly
-    // repeats part names, and the joint says which one is meant.
-    const [hit] = resolveIndexed(indexNodes(json, { meshes: false, under: indices[joint] }), [{ name: entry.node }]);
-    const index = single(hit);
-    const node = index === null ? null : resolve(index);
+    const [index] = nodesOf(json, entry.node_id, indices[joint]);
+    const node = index === undefined ? null : resolve(index);
     if (!node) {
-      console.warn(`articulated_rig: ${record.name}: grab part ${entry.node} is ${hit.status === 'ambiguous' ? 'ambiguous' : 'not found'} under joint ${model.joints[joint].name}; it is not grabbable`);
+      console.warn(`articulated_rig: ${record.name}: ${unmet(ARTICULATION, [entry.node]).text}; it is not grabbable`);
       continue;
     }
     rig.grab.push({ node, joint, name: nameOf(index) });
@@ -341,41 +326,36 @@ function refreshPanel(rig) {
 
 /* --------------------------------------------------------------- session --- */
 
-function build(viewer, model, gltf) {
+function build(viewer, gltf) {
   const { THREE } = viewer;
   const record = readRecord(gltf.parser);
   if (!record || !Array.isArray(record.rigs) || !record.rigs.length) return null;
   const json = gltf.parser.json;
-  const resolve = viewer.nodeResolver(gltf, model);
+  const resolve = viewer.nodeResolver(gltf);
   const nameOf = (index) => viewer.nodeName(gltf, index);
   const rigs = record.rigs.filter((rig) => rig && typeof rig === 'object');
-  // Every rig's joints as ONE assignment over every node: two rigs' joints
-  // never bind one node.
-  const joints = rigs.map((rig) => (Array.isArray(rig.joints) ? rig.joints : []));
-  const resolved = resolveIndexed(indexNodes(json, { meshes: false }), joints.flat());
   const session = { rigs: [], unregister: [], dirty: false, sinceRefresh: 0, wasPlaying: viewer.playing };
-  let at = 0;
-  let outOfScope = 0;
-  rigs.forEach((rigRecord, i) => {
-    const found = resolved.slice(at, at + joints[i].length);
-    at += joints[i].length;
+  const lost = [];
+  const found = rigs.filter((rig) => Array.isArray(rig.joints) && rig.joints.length).flatMap((rig) => {
+    const firsts = nodesOf(json, rig.joints[0]?.name_id);
+    if (!firsts.length) lost.push(rig.joints[0]?.name);
+    return firsts.map((first) => ({ rigRecord: rig, first }));
+  });
+  found.forEach(({ rigRecord, first }) => {
     let rig = null;
     try {
-      rig = bindRig(THREE, json, rigRecord, found, resolve, nameOf);
+      rig = bindRig(THREE, json, rigRecord, first, resolve, nameOf);
     } catch (error) {
-      console.warn(`articulated_rig: ${rigRecord?.name}: not readable`, error);
+      console.warn(`articulated_rig: ${rigRecord.name}: not readable`, error);
     }
-    if (rig === 'absent') outOfScope += 1;
-    if (!rig || rig === 'absent') return;
+    if (!rig) return;
     for (const entry of rig.grab) {
       session.unregister.push(viewer.grab.register(entry.node, handlerFor(THREE, session, rig, entry)));
     }
     buildPanel(viewer, session, rig);
     session.rigs.push(rig);
   });
-  if (outOfScope) {
-    console.info(`articulated_rig: ${outOfScope} rig(s) the record covers are not in this file (an exported subset)`);
-  }
+  if (lost.length) console.warn(`articulated_rig: ${unmet(ARTICULATION, lost).text}`);
   return session.rigs.length ? session : null;
 }
 
@@ -398,7 +378,7 @@ export default function articulatedRig(viewer) {
     teardown(session);
     session = null;
     try {
-      session = build(viewer, model, gltf);
+      session = build(viewer, gltf);
     } catch (error) {
       console.warn('articulated_rig: could not read the articulation record', error);
     }

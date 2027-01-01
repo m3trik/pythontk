@@ -58,7 +58,7 @@ import logging
 import os
 import re
 from collections.abc import Hashable
-from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
+from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Tuple
 
 import pythontk as ptk
 from pythontk.core_utils.logging_mixin import LoggerExt, LoggingMixin, RunLog
@@ -1134,7 +1134,7 @@ class SceneExporterBase(LoggingMixin):
             target = os.path.join(folder, ptk.MaterialFamilies.file_name(uri))
             try:
                 os.makedirs(folder, exist_ok=True)
-                if os.path.normcase(os.path.abspath(source)) != os.path.normcase(target):
+                if not ptk.FileUtils.is_same_file(source, target):
                     shutil.copyfile(source, target)  # no permission bits: a read-only source stays rewritable
             except OSError as error:
                 if not os.path.isfile(target):
@@ -1169,50 +1169,27 @@ class SceneExporterBase(LoggingMixin):
 
     def _usd_records(
         self,
-        carriers: Iterable[Tuple[str, bool, Dict[str, Any]]],
+        records: Mapping[str, str],
         takes: Iterable[Dict[str, Any]] = (),
     ) -> Optional[Dict[str, str]]:
         """The records a USD delivery states on its one ``data_export`` prim
-        (``ptk.UsdDelivery.package``): each channel as a reader of the FBX
-        applies it -- the scene's own carrier's, else the first module's, a
-        module's note never (``SceneStoreBase.reader_values``) -- so one read
-        returns the same records from either file. An FBX ships every carrier
-        as a node of its own; a USD prim cannot spell a module's name
-        (``NS:data_export``), and a delivery holds one node. The one record
-        that differs is ``animation``, which adds each shot's range. A channel that is
-        a number (an FBX carries it as a property, a keyed one's curve as
-        animation) is left, and said once. A USD holds one timeline and no
-        takes, so the ``animation`` record states each shot's range from
+        (``ptk.UsdDelivery.package``): the FBX's (:attr:`~ptk.SceneTasksBase.shipped_records`).
+        The one that differs is ``animation``: a USD holds one timeline and no
+        takes, so it states each shot's range from
         *takes* (``AnimationRecord.ranged``): a stand-in until OpenUSD states
         takes (``pythontk.core_utils.upstream_patches.OPENUSD_TAKES``).
 
         Parameters:
-            carriers: ``(name or path, whether it stands at the scene's root,
-                {channel: value})`` for each carrier the write ships, in the
-                store's order (the scene's own first).
+            records: What the write states, each key with its text.
             takes: ``[{"name", "start", "end"}]`` in frames: the takes an FBX
                 of the scene splits (the hosts' ``FbxUtils.declared_takes``).
 
         Returns:
-            ``{channel: JSON text}``; ``None`` when the write ships no carrier.
+            ``{channel: JSON text}``; ``None`` when the write states no record.
         """
-        rows, numeric, shipped = [], 0, False
-        for name, root_level, values in carriers:
-            shipped = True
-            for channel, value in values.items():
-                if not isinstance(value, str):
-                    numeric += 1
-                elif value:
-                    rows.append((name, root_level, channel, value))
-        if not shipped:
+        if not records:
             return None
-        if numeric:
-            self.logger.warning(
-                f"USD: {numeric} numeric channel(s) of '{self.STORE.name(ptk.Scope.DELIVERABLE)}' "
-                "are not carried (an FBX carries each as a property, a keyed one's curve as "
-                "animation); its records are."
-            )
-        records = {key: text for key, (text, _own) in self.STORE.reader_values(rows).items()}
+        records = dict(records)
         shots = ptk.SceneRecords.SHOTS
         payload = shots.decode(records.get(shots.key))
         if shots.is_current(payload):
@@ -1299,6 +1276,22 @@ class SceneExporterBase(LoggingMixin):
         self._shipped_glb = path
         self.logger.success(f"GLB created: {path}")
 
+    @property
+    def lost_records(self) -> List[str]:
+        """The scene records the last run's file went without because they could
+        not be produced or written (:attr:`SceneTasks.lost_records`)."""
+        return list(getattr(self.task_manager, "lost_records", None) or ())
+
+    def _log_result_box(self, lines: List[str]) -> None:
+        """Box the run's result, *lines* its details: a success, or a warning
+        naming each record the file went without (:attr:`lost_records`)."""
+        lost = self.lost_records
+        if not lost:
+            self.logger.log_box("EXPORT SUCCESSFUL", lines, level="SUCCESS")
+            return
+        lines = [*lines, "", f"Records Left Out: {', '.join(lost)}", "The warnings above say why."]
+        self.logger.log_box("EXPORTED WITHOUT SOME RECORDS", lines, level="WARNING")
+
     def _close_file_logging(self, succeeded: bool) -> None:
         """Close the run's log on how the run ended, and link it in the panel.
 
@@ -1318,6 +1311,8 @@ class SceneExporterBase(LoggingMixin):
                 outcome = "Export canceled"
             else:
                 outcome = "Export succeeded" if succeeded else "Export failed"
+                if succeeded and self.lost_records:
+                    outcome += f" without {', '.join(self.lost_records)}"
             self.close_file_handlers(footer=outcome)
             path = handler.baseFilename
             link = self.logger.log_link(path, "open", path=path)

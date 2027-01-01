@@ -28,6 +28,9 @@ in an engine project) and a Python one read alike in one catalog.
   long-lived front end keeps per session instead: one instance per host,
   started on the first call and shared by every runner of the session,
   serving the same run folders from a ``JobQueue``.
+* :mod:`.remote_operation_host` -- ``RemoteOperationHost``, the same runner with
+  its instance on another machine (``ops run ... --on NAME``): the packages, the
+  scene's project and the run folder go there, what the run made comes back.
 * :mod:`.operation_server` -- ``OperationServer``, the catalog as an MCP server
   (``python -m pythontk ops mcp``): one tool per operation, reads and dry runs
   on one server and the changes on another.

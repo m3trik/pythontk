@@ -123,7 +123,8 @@ guest too.
   and blends only while its alpha is below 1; at 0 its node is hidden. A highlight over an emissive map sets the map
   aside for the spans the highlight is above 0.
 - **An indicator light** (a `render_effects` material with `states`) wears a glow card while lit, never under 8 px
-  across, so its color and blinking read from afar; unitytk's `IndicatorGlow` draws the same.
+  across, so its color and blinking read from afar; unitytk's `IndicatorGlow` draws the same. What stands before the
+  light hides the card. A flat light's (a lens, a dome) is folded onto its face, so the panel it sits in never cuts it.
 - **The warning line** is what the load found wrong that the render cannot show: a baked object with no lightmap
   bound, a lightmapped object without its second UV set, a name two nodes answer (left alone, never guessed), a map
   the page cannot read. The first is on the overlay; all of them, with every name, go to the console.
@@ -305,8 +306,9 @@ member bumps it, and the old name works with a warning for one window):
 | `addButton`, `addPanel`, `showDialog({title, fields, confirm})` | a bar button; a free panel of rows; the page's one modal, which resolves to `{key: answer}` or `null` |
 | `addHeadsetCard({name, width, height, metres, over})` | a card of text in the headset, where the page's chrome is not drawn |
 | `environment`, `lighting` | the probe and the environment maps held; `relight({maps, images, probe, highlights})`, `restore()`, `renderLinear({camera, width, height})` |
-| `nodeResolver(gltf, model)`, `nodeName(gltf, index)`, `materialsOf(node)` | a glTF node index to the object the loader made of it, through the loader's own table |
+| `nodeResolver(gltf)`, `nodeName(gltf, index)`, `materialsOf(node)` | a glTF node index to the object the loader made of it |
 | `mixer`, `playClip`, `playing`, `setPlaying`, `poseAt`, `shotAt`, `descriptionAt`, `clip` | the transport; `clip` is `{name, duration, fps, sequence}`, `fps` 0 where the file states none |
+| `fadeOf(material)` | how much of a file's material the scene's own fade shows now, 0 to 1: a script that draws with a shader of its own multiplies by it |
 | `captureSize(maxEdge)`, `refusal(response)`, `download(url, name)` | writing a file through the server: the size to render at, the server's reason for a refusal, a download by a path relative to the page |
 | `grab` | grabbing, below |
 | `setRendering(on)` | stops or restarts the frame loop, for a page driven headless |
@@ -315,37 +317,10 @@ member bumps it, and the old name works with a warning for one window):
 A script that throws is logged and contained: an optional module never makes a good preview look broken, in a
 headset where the console is not visible. A hook the page does not emit never fires, silently.
 
-### The runtime's anatomy
-
-The page is plain ES modules, served as written (no build step), laid out as the code standard's holon (§0):
-
-| Part | Here |
-|:---|:---|
-| Surface | the `viewer` object, its events, and the manifest keys of `kernel/records.js` |
-| Model | host-free modules on plain arrays, no three.js: each feature's `model.js` and `kernel/math.js` |
-| Adapters | the three.js-bound modules: the kernel (`kernel/`, one part per module) and each feature's entry module |
-| Seams | features activated through the manifest (`PreviewServer.SCRIPTS`, `add_script`); the kernel's events |
-| Contracts | `kernel/records.js`, generated from `ptk.SceneRecords` by `m3trik/scripts/sync_scene_records.py` |
-| Proof | `check_js_types.py` (`tsc --checkJs`), `check_layers.py` (features over the kernel, peers of each other), the Playwright suites, and the golden cases every model port is held to (`ptk.Conformance`) |
-
-**Served as laid out.** The kernel is served at `kernel/`, each active packaged feature at `features/<name>`, a
+**Served as laid out.** The page is plain ES modules with no build step. The kernel is served at `kernel/`, each active packaged feature at `features/<name>`, a
 caller's own module at `scripts/<name>.js`, so relative imports resolve as on disk. A script may import the kernel's
 pure modules (`../kernel/math.js`, `../kernel/records.js`), or a feature's model while that feature is active. An
 edit to any kernel module reloads an open tab.
-
-**Typed with JSDoc, checked by tsc.** The type toolbox in this runtime's spelling:
-
-| Need | JavaScript |
-|:---|:---|
-| value object | an `@typedef` plus `Object.freeze` |
-| vocabulary | a string-union `@typedef`, or a frozen object |
-| JSON payload shape | an `@typedef` generated from the declaration (`kernel/records.js`) |
-| structural contract | an `@typedef` of the kernel API (`PanelRow`, the `viewer` members) |
-| distinct ids | a branded number type |
-| variants | a discriminated union on a `kind` field |
-| identity in saved data | a manifest key (`records.js`) |
-
-three.js comes from a CDN, so the check declares its names `any` (`typings/` beside the `jsconfig.json`).
 
 ### Grabbing
 

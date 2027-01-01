@@ -10,7 +10,8 @@ ring buffer). Tables and groups come from its base, ``TableMixin``.
 from __future__ import annotations
 
 import logging as internal_logging
-from typing import Optional, Union
+from contextlib import contextmanager
+from typing import Iterator, List, Optional, Union
 
 from pythontk.core_utils.class_property import ClassProperty
 from pythontk.core_utils.logging_mixin.logger_ext import LoggerExt
@@ -110,6 +111,32 @@ class LoggingMixin(TableMixin):
             self.__dict__.pop("logger", None)
         else:
             self.__dict__["logger"] = logger
+
+    @contextmanager
+    def warned(self) -> Iterator[List[str]]:
+        """What this object warns of meanwhile, each message once, for a caller that shows a
+        person what a run could not do.
+
+        Example:
+            >>> with importer.warned() as lost:
+            ...     importer.import_scene(path)
+            >>> lost
+            ['scene.blend: Left out, a volume nothing here is like: Smoke']
+        """
+        lost: List[str] = []
+
+        class Heard(internal_logging.Handler):
+            def emit(self, record: internal_logging.LogRecord) -> None:
+                said = LoggerExt.strip_html(record.getMessage())
+                if said not in lost:
+                    lost.append(said)
+
+        logger, handler = self.logger, Heard(internal_logging.WARNING)
+        logger.addHandler(handler)
+        try:
+            yield lost
+        finally:
+            logger.removeHandler(handler)
 
     @ClassProperty
     def class_logger(cls) -> internal_logging.Logger:

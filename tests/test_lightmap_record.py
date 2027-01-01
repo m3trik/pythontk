@@ -142,7 +142,7 @@ class TestPayload(unittest.TestCase):
     def test_the_record_is_stamped_with_its_declared_version(self):
         record = LightmapRecord.payload(OBJECTS)
         self.assertEqual(record["version"], SceneRecords.LIGHTMAPS.version)
-        self.assertEqual(SceneRecords.LIGHTMAPS.version, 4)
+        self.assertEqual(SceneRecords.LIGHTMAPS.version, 5)
         self.assertEqual(record["objects"], OBJECTS)
         self.assertNotIn("unit_scale", record)
         self.assertNotIn("probe", record)
@@ -282,13 +282,13 @@ class TestCurrent(unittest.TestCase):
         )
         self.assertTrue(SceneRecords.LIGHTMAPS.is_current(record))
 
-    def test_a_version_3_record_is_refused_naming_the_release_that_writes_4(self):
+    def test_a_past_version_is_refused_naming_the_release_that_writes_the_read_one(self):
         """Rule 6 (scene data design): a delivered file is regenerated from
         its scene, so a past version is refused with "export the delivery
         again with <package> <version> or later", naming the release whose
         writer writes the version the reader reads. Added: 2026-12-05"""
         spec = SceneRecords.LIGHTMAPS
-        self.assertEqual(spec.since, "pythontk 0.29.0")
+        self.assertEqual(spec.since, "pythontk 0.33.0")
         v3 = {
             "version": 3,
             "unit_scale": 0.01,
@@ -298,9 +298,9 @@ class TestCurrent(unittest.TestCase):
         }
         record, refusal = SceneRecords.accepted(spec, v3)
         self.assertIsNone(record)
-        self.assertIn("is version 3 and this reads version 4 only", refusal)
+        self.assertIn("is version 3 and this reads version 5 only", refusal)
         self.assertTrue(
-            refusal.endswith("export the delivery again with pythontk 0.29.0 or later"),
+            refusal.endswith("export the delivery again with pythontk 0.33.0 or later"),
             refusal,
         )
 

@@ -367,6 +367,24 @@ class PreviewBridge(HandoffBridge):
         log.info(f"WebXR preview: {Path(path).name} at {result['url']}")
         return True
 
+    @classmethod
+    def open_link(cls, params: Dict[str, List[str]], logger: Any = None) -> bool:
+        """The ``action://preview?path=...`` link action: :meth:`preview_file` on a new bridge.
+
+        What a host's composition root registers as its UI utilities'
+        ``preview`` action (``UiUtils.register_link_action``), so those
+        utilities name no preview.
+
+        Parameters:
+            params: The link's query, parsed (``urllib.parse.parse_qs``).
+            logger: Where the outcome goes.
+
+        Returns:
+            Whether the link named a file and it was published.
+        """
+        path = (params.get("path") or [""])[0]
+        return bool(path) and cls().preview_file(path, logger=logger)
+
     @staticmethod
     def materials_summary(result: Optional[Dict[str, Any]]) -> str:
         """One plain-text line: how the preview's materials were stated.

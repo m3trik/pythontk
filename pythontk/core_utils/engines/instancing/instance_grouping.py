@@ -14,11 +14,11 @@ steps sits logic that never touches a scene, and it lives here once:
 
 Signature contract -- the tuple both DCC ``GeometryMatcher`` classes build:
 
-    ``(verts, edges, faces, pca_sig, materials, uv_signature)``
+    ``(verts, edges, faces, pca_sig, materials)``
 
 ``sig[:3]`` is the topology, ``sig[3]`` a PCA eigenvalue signature (a tuple of
-floats, or empty / ``None`` when unavailable) and ``sig[4:]`` the identity
-components (material, UV sets) that must match exactly for two buckets to merge.
+floats, or empty / ``None`` when unavailable) and ``sig[4:]`` what must match
+exactly for two buckets to merge (the materials).
 """
 
 from __future__ import annotations
@@ -26,6 +26,8 @@ from __future__ import annotations
 import logging
 from collections import defaultdict
 from typing import Any, Dict, Hashable, List, Optional, Tuple
+
+from pythontk.str_utils._str_utils import StrUtils
 
 _log = logging.getLogger(__name__)
 
@@ -53,9 +55,8 @@ class InstanceGrouping:
     ) -> Dict[Tuple, List[Any]]:
         """Merge signature buckets that are similar enough.
 
-        Only buckets with identical material and UV signature components are
-        merged -- geometric similarity must never override
-        ``require_same_material`` / ``check_uvs``. Buckets are visited in
+        Only buckets of the same materials are merged -- geometric similarity
+        must never override ``require_same_material``. Buckets are visited in
         topology order; each absorbs every later bucket that has the same
         topology and a PCA within :attr:`PCA_ABS_TOL` (or, with no PCA on one
         side, an equal PCA), or a different topology but a PCA within
@@ -90,7 +91,7 @@ class InstanceGrouping:
                 other_sig = sorted_keys[j]
                 if other_sig in processed_sigs:
                     continue
-                if other_sig[4:] != sig[4:]:  # materials / UV sets must match
+                if other_sig[4:] != sig[4:]:  # materials must match
                     continue
 
                 o_pca = other_sig[3]
@@ -124,17 +125,33 @@ class InstanceGrouping:
         return merged_map
 
     @staticmethod
+    def format_stopped(edited: bool) -> str:
+        """What a run a person stopped left, in words: with nothing *edited*, an undo would
+        take back what they did before it."""
+        if not edited:
+            return "Auto Instance was stopped before it changed anything."
+        return (
+            "Auto Instance was stopped. What it made until then stays, each object whole: "
+            "one Undo takes it back."
+        )
+
+    @staticmethod
     def default_summary(micro_threshold: int) -> Dict[str, object]:
         """A zeroed run summary -- the shape of ``AutoInstancer.last_run_summary``.
 
         Keys: ``matched_groups`` (viable groups of >=2 identical meshes
         discovered), ``instanced_groups`` / ``instances_created`` (converted to
-        shared shapes), ``simple_groups`` (identical but below the
+        shared shapes by this run), ``shared_groups`` (those that shared all of
+        them before it), ``simple_groups`` (identical but below the
         micro-triangle threshold -- combined instead of instanced),
         ``kept_separate_groups`` (left as-is by the strategy: flagged
         individual / non-static), ``micro_threshold`` (the triangle cutoff in
-        force) and ``details`` (per-skipped-group records for the console:
-        ``{"name", "reason", "count", "tris"}``).
+        force), ``details`` (per-skipped-group records for the console:
+        ``{"name", "reason", "count", "tris"}``), ``left`` (each node left as it
+        was because it would lose something: ``{"name", "reason"}``), ``apart``
+        (the names of those that would be instances but for one thing, by that:
+        ``"UVs"`` or ``"shading"``) and ``apart_combined`` (how many of those the
+        run then combined with others, by the same).
 
         Parameters:
             micro_threshold: The triangle cutoff in force (the DCC strategy's
@@ -147,11 +164,47 @@ class InstanceGrouping:
             "matched_groups": 0,
             "instanced_groups": 0,
             "instances_created": 0,
+            "shared_groups": 0,
             "simple_groups": 0,
             "kept_separate_groups": 0,
             "micro_threshold": micro_threshold,
             "details": [],
+            "left": [],
+            "apart": {},
+            "apart_combined": {},
         }
+
+    @classmethod
+    def _format_apart(cls, summary: Dict[str, object]) -> List[str]:
+        """The lines that say what one thing alone kept from being an instance."""
+        lines = []
+        combined = summary.get("apart_combined") or {}
+        for word, names in sorted((summary.get("apart") or {}).items()):
+            one = len(names) == 1
+            why, then = ("is shaded otherwise ({0}): its normals differ" if one else "are shaded otherwise ({0}): their normals differ"), ""
+            why += " by more than 8 degrees."
+            if word == "UVs":
+                why = "other UVs ({0}): with Check UVs off they could share it, and would show"
+                why += " its part of the texture."
+                then = ": undo this run first"
+            said = f"- {len(names)} more {'has' if one else 'have'} the shape of another mesh and {why}"
+            gone = combined.get(word)
+            if gone:  # by those names no one finds them
+                said += f" {gone} of them {'was' if gone == 1 else 'were'} combined instead{then}."
+            lines.append(said.format(StrUtils.listed(names)))
+        return lines
+
+    @classmethod
+    def _format_left(cls, summary: Dict[str, object]) -> List[str]:
+        """The line that says what was left as it was, by reason."""
+        reasons: Dict[str, List[str]] = defaultdict(list)
+        for entry in summary.get("left") or ():
+            reasons[entry["reason"]].append(entry["name"])
+        if not reasons:
+            return []
+        said = [f"{why} ({StrUtils.listed(names)})" for why, names in reasons.items()]
+        count = sum(map(len, reasons.values()))
+        return [f"- {count} left as {'it was' if count == 1 else 'they were'}: {'; '.join(said)}."]
 
     @staticmethod
     def format_summary(
@@ -174,14 +227,16 @@ class InstanceGrouping:
             The report, one line per outcome.
         """
         matched = summary.get("matched_groups", 0)
+        left = InstanceGrouping._format_apart(summary)
+        left += InstanceGrouping._format_left(summary)
         if matched == 0:
+            said = "Auto Instance: no identical meshes were found."
             if output_count > 0:
-                return (
-                    "Auto Instance: no geometrically identical meshes to "
-                    f"instance; combined loose geometry into {output_count} "
-                    "mesh(es)."
+                said = (
+                    "Auto Instance: no identical meshes to instance; combined "
+                    f"loose geometry into {output_count} mesh(es)."
                 )
-            return "Auto Instance: no geometrically identical meshes were found."
+            return "\n".join([said, *left])
 
         micro = summary.get("micro_threshold", micro_threshold)
         details = summary.get("details", []) or []
@@ -189,6 +244,7 @@ class InstanceGrouping:
         kept = [d for d in details if d.get("reason") == "kept_separate"]
         instanced = summary.get("instanced_groups", 0)
         instances = summary.get("instances_created", 0)
+        shared = summary.get("shared_groups", 0)
 
         def _names(items: List[Dict[Hashable, Any]]) -> str:
             return ", ".join(
@@ -200,6 +256,8 @@ class InstanceGrouping:
             lines.append(
                 f"- Instanced {instanced} group(s) -> {instances} new instance(s)."
             )
+        if shared:
+            lines.append(f"- {shared} group(s) share their meshes already.")
         if simple:
             lines.append(
                 f"- {len(simple)} group(s) too simple to instance (< {micro} "
@@ -212,6 +270,6 @@ class InstanceGrouping:
             )
         # Only when no line above explains the outcome (e.g. every group's
         # conversion failed) -- otherwise the reasons above already say it.
-        if not (instanced or simple or kept):
+        if not (instanced or shared or simple or kept):
             lines.append("- Nothing was instanced.")
-        return "\n".join(lines)
+        return "\n".join(lines + left)

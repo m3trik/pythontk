@@ -440,6 +440,57 @@ class HierarchyAnalyzer:
             [p for p in extra if p not in matched_extra],
         )
 
+    @classmethod
+    def pair_differences(
+        cls,
+        missing: List[str],
+        extra: List[str],
+        fuzzy: bool = True,
+        compatible: Optional[Callable[[str, str], bool]] = None,
+        path_separator: str = "|",
+    ) -> Dict[str, Any]:
+        """Sort the paths two hierarchies do not share into what became of each.
+
+        Moves pair first (:meth:`detect_reparented`), then renames
+        (:meth:`detect_fuzzy_renames`), then names an exporter flattened
+        (:meth:`detect_suffix_flattening`), each on what the pass before left.
+
+        Parameters:
+            missing: Reference paths absent from the current hierarchy.
+            extra: Current paths absent from the reference.
+            fuzzy: Pair renames by name similarity.
+            compatible: A host's veto for a move (:meth:`detect_reparented`).
+            path_separator: Character separating path components.
+
+        Returns:
+            ``missing`` and ``extra`` (the paths left unpaired), ``reparented``
+            and ``fuzzy_matches`` (the pairs; a flattened name is a match), and
+            the count of each: ``total_missing``, ``total_extra``,
+            ``total_reparented``, ``total_fuzzy``.
+        """
+        reparented, missing, extra = cls.detect_reparented(
+            missing, extra, compatible, path_separator
+        )
+        matches: List[Dict[str, Any]] = []
+        if fuzzy:
+            matches, missing, extra = cls.detect_fuzzy_renames(
+                missing, extra, path_separator=path_separator
+            )
+        flattened, missing, extra = cls.detect_suffix_flattening(
+            missing, extra, path_separator
+        )
+        matches = matches + flattened
+        return {
+            "missing": missing,
+            "extra": extra,
+            "reparented": reparented,
+            "fuzzy_matches": matches,
+            "total_missing": len(missing),
+            "total_extra": len(extra),
+            "total_reparented": len(reparented),
+            "total_fuzzy": len(matches),
+        }
+
     @staticmethod
     def categorize_differences(
         differences: List[HierarchyDifference], path_separator: str = "|"

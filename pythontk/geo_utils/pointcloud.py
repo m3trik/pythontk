@@ -4,15 +4,15 @@
 
 Operations on a *cloud* (an unordered set of points) rather than an ordered
 polyline: shape alignment by principal axes, proximity clustering, positional
-hashing. DCC-neutral pure Python (PCA alignment optionally accelerated by
-numpy/scipy when available); the adapters supply world-space points. For ordered
+hashing. DCC-neutral pure Python (the alignment takes numpy; scipy, where there is
+one, is quicker and answers the same); the adapters supply world-space points. For ordered
 point sequences see :class:`pythontk.geo_utils.polyline.Polyline`; for the scalar
 primitives these compose, :class:`pythontk.MathUtils`.
 """
 
 from __future__ import annotations
 
-from typing import Callable, List, Optional, Sequence, Tuple, TYPE_CHECKING
+from typing import Any, Callable, List, Optional, Sequence, Tuple, TYPE_CHECKING
 
 from pythontk.core_utils._core_utils import CoreUtils
 from pythontk.iter_utils._iter_utils import IterUtils
@@ -20,6 +20,52 @@ from pythontk.str_utils._str_utils import StrUtils
 
 if TYPE_CHECKING:
     import numpy as np
+
+
+class _Nearest:
+    """``scipy.spatial.KDTree``'s ``query`` by numpy alone, for a host that ships no
+    scipy: the same distances, each point measured to all of *points*.
+
+    Parameters:
+        points: ``(n, d)``, what is searched.
+    """
+
+    #: The distances held at a time: what a processor's cache holds is searched soonest
+    #: (60,000 to 120,000 measured best).
+    _PAIRS = 100_000
+
+    def __init__(self, points: "np.ndarray"):
+        self._points = points
+        self._center = points.mean(axis=0) if len(points) else 0.0
+        centered = points - self._center
+        self._squares = (centered**2).sum(axis=1)
+        self._across = -2.0 * centered.T
+
+    def query(
+        self, points: "np.ndarray", k: int = 1
+    ) -> Tuple["np.ndarray", "np.ndarray"]:
+        """The *k* nearest each of *points*, nearest first: their distances and rows, a
+        column each (none for a *k* of 1)."""
+        import numpy as np
+
+        away = np.empty((len(points), k))
+        rows = np.empty((len(points), k), dtype=int)
+        step = max(1, self._PAIRS // max(len(self._points), 1))
+        for start in range(0, len(points), step):
+            asked = points[start : start + step]
+            squares = (asked - self._center) @ self._across
+            squares += self._squares  # less the asked point's own, the same for all
+            if k == 1:
+                near = squares.argmin(axis=1)[:, None]
+            else:
+                near = np.argpartition(squares, k - 1, axis=1)[:, :k]
+            # That sum cancels, erring by about eps * |point|^2: those it picked are
+            # measured again directly.
+            found = np.linalg.norm(asked[:, None, :] - self._points[near], axis=2)
+            order = np.argsort(found, axis=1)
+            away[start : start + step] = np.take_along_axis(found, order, axis=1)
+            rows[start : start + step] = np.take_along_axis(near, order, axis=1)
+        return (away[:, 0], rows[:, 0]) if k == 1 else (away, rows)
 
 
 class PointCloud:
@@ -30,63 +76,175 @@ class PointCloud:
     #: points (0.39 s at 400, about 20 s at 1,600, measured).
     EXACT_LIMIT = 500
 
-    @staticmethod
-    def _refine_rotation(
-        r_stack,
-        avg_dists,
-        p_a,
-        p_b,
-        n_a,
-        n_b,
-        tolerance,
-        normal_threshold,
-        tree,
-        top_k: int = 8,
-        iterations: int = 4,
-    ):
-        """Kabsch-refine the best coarse rotations; return an accepted one or None.
+    #: How many of its coarse turns :meth:`pca_transform` refines.
+    _REFINED = 8
 
-        Starting from each of the *top_k* candidates by point fit, iterate
-        nearest-neighbor pairing → orthogonal-Procrustes solve. For a true
-        rigid copy this converges from the nearest discrete candidate onto
-        the exact rotation. Acceptance mirrors the discrete gates: mean
-        distance within *tolerance* and, when normals are given, flip-free
-        best-twin agreement ≥ *normal_threshold*. The SVD solution is
-        constrained to PROPER rotations (det +1) so a reflected twin can
-        never slip through as a "refinement".
+    @staticmethod
+    def _tree(points: "np.ndarray") -> Any:
+        """What answers ``query(points, k)`` with the nearest of *points*: scipy's tree or,
+        with no scipy, :class:`_Nearest`."""
+        try:
+            from scipy.spatial import KDTree
+        except ImportError:
+            return _Nearest(points)
+        return KDTree(points)
+
+    @staticmethod
+    def _spread(count: int) -> "np.ndarray":
+        """The rows of *count* points in an order that is spread over the cloud from its
+        first few on: neighbors in a mesh's own order say the same thing twice."""
+        import numpy as np
+
+        return np.argsort(np.arange(count) * 0.6180339887498949 % 1.0)
+
+    @staticmethod
+    def _turns_within(
+        tree: Any, turns: "np.ndarray", points: "np.ndarray", limit: float
+    ) -> Tuple["np.ndarray", "np.ndarray"]:
+        """Which of *turns* lay each of *points* within *limit* of one of *tree*'s: their
+        rows, and how far the points lie on average. A turn is measured only until one
+        point is past it, which takes most a few."""
+        import numpy as np
+
+        order, left, total = PointCloud._spread(len(points)), np.arange(len(turns)), 0.0
+        seen, step = 0, 16
+        while left.size and seen < len(points):
+            part = points[order[seen : seen + step]]
+            turned = np.einsum("kij,nj->kni", turns[left], part)
+            away = tree.query(turned.reshape(-1, 3))[0].reshape(len(left), len(part))
+            within = away.max(axis=1) <= limit
+            left, total = left[within], (total + away.sum(axis=1))[within]
+            seen += len(part)
+            step = seen
+        return left, total / max(len(points), 1) * np.ones(len(left))
+
+    @staticmethod
+    def _nearest_turns(
+        tree: Any, turns: "np.ndarray", points: "np.ndarray", keep: int
+    ) -> "np.ndarray":
+        """The rows of the *keep* of *turns* that lay *points* nearest *tree*'s on
+        average, nearest first.
+
+        What a turn's first points sum to is a floor under the whole, so each is measured
+        only until it is sure to be past those, which takes most turns a few points.
         """
         import numpy as np
 
-        use_normals = n_a is not None and n_b is not None
-        best = None  # (score, rotation)
-        for ci in np.argsort(avg_dists)[:top_k]:
-            R = r_stack[int(ci)]
-            for _ in range(iterations):
-                _, nn = tree.query(p_b @ R.T, k=1)
-                H = p_b.T @ p_a[nn]
-                U, _s, Vt = np.linalg.svd(H)
-                d = np.sign(np.linalg.det(Vt.T @ U.T))
-                R = Vt.T @ np.diag([1.0, 1.0, d]) @ U.T
+        count = len(points)
+        away, order = np.empty((len(turns), count)), PointCloud._spread(count)
 
-            k = min(4, len(p_a)) if use_normals else 1
-            dists, nn = tree.query(p_b @ R.T, k=k)
-            if k == 1:
-                dists, nn = dists.reshape(-1, 1), nn.reshape(-1, 1)
-            if float(dists[:, 0].mean()) > tolerance:
+        def measure(rows: "np.ndarray", part: "np.ndarray") -> None:
+            turned = np.einsum("kij,nj->kni", turns[rows], points[part])
+            found, _ = tree.query(turned.reshape(-1, 3))
+            away[rows[:, None], part] = found.reshape(len(rows), len(part))
+
+        def so_far(rows: "np.ndarray", seen: int) -> "np.ndarray":
+            return away[rows[:, None], order[:seen]].sum(axis=1)
+
+        seen, left = min(16, count), np.arange(len(turns))
+        measure(left, order[:seen])
+        whole = np.argsort(so_far(left, seen))[:keep]
+        measure(whole, order[seen:])
+        bar = float(so_far(whole, count).max())
+        left = np.delete(left, whole)
+        while True:
+            left = left[so_far(left, seen) <= bar * (1 + 1e-9)]
+            if seen >= count or not left.size:
+                break
+            measure(left, order[seen : 2 * seen])
+            seen = min(2 * seen, count)
+
+        measured = np.r_[whole, left]
+        return measured[np.argsort(away[measured].mean(axis=1))][:keep]
+
+    @staticmethod
+    def _turn_onto(points: "np.ndarray", twins: "np.ndarray") -> "np.ndarray":
+        """The proper rotation that lays centered *points* nearest their *twins*, row for
+        row (Kabsch): ``points @ R.T``. Never a reflection."""
+        import numpy as np
+
+        U, _, Vt = np.linalg.svd(points.T @ twins)
+        side = np.sign(np.linalg.det(Vt.T @ U.T))
+        return Vt.T @ np.diag([1.0, 1.0, side]) @ U.T
+
+    @staticmethod
+    def _lies_on(
+        points: "np.ndarray", others: "np.ndarray", tolerance: float, tree: Any = None
+    ) -> bool:
+        """Whether each of *points* is within *tolerance* of one of *others*, and each of
+        those of one of *points*. A few say no for most.
+
+        Parameters:
+            tree: *others*' own, where there is one (:meth:`_tree`).
+        """
+        tree = tree or PointCloud._tree(others)
+        few = points[:: len(points) // 64 + 1]
+        return (
+            float(tree.query(few)[0].max()) <= tolerance
+            and float(tree.query(points)[0].max()) <= tolerance
+            and float(PointCloud._tree(points).query(others)[0].max()) <= tolerance
+        )
+
+    @staticmethod
+    def _twin_dots(
+        tree: Any,
+        points: "np.ndarray",
+        normals: "np.ndarray",
+        tree_normals: "np.ndarray",
+        tolerance: float,
+    ) -> "np.ndarray":
+        """How alike each of *points* and its twin in *tree* look: the dot product of
+        their normals.
+
+        Hard edges duplicate a position with different normals, and the wrong one of two
+        coincident twins would veto a true rigid copy. So a point's twin is the
+        best-agreeing of the four nearest that sit within *tolerance* (the nearest always
+        counts).
+        """
+        import numpy as np
+
+        dists, nn = tree.query(points, k=min(4, len(tree_normals)))
+        eligible = dists <= tolerance
+        eligible[:, 0] = True
+        dots = np.einsum("pki,pi->pk", tree_normals[nn], normals)
+        return np.where(eligible, dots, -np.inf).max(axis=1)
+
+    @staticmethod
+    def _refine_rotation(
+        starts: "np.ndarray",
+        p_a: "np.ndarray",
+        p_b: "np.ndarray",
+        n_a: Optional["np.ndarray"],
+        n_b: Optional["np.ndarray"],
+        tolerance: float,
+        normal_threshold: float,
+        tree: Any,
+        iterations: int = 4,
+    ) -> List["np.ndarray"]:
+        """The coarse turns *starts* (*p_b* onto *p_a*) settled on the exact ones near
+        them, best first: those that lay every point within *tolerance* and, where there
+        are normals, agree as :meth:`pca_transform` asks.
+
+        Pairs the nearest and solves for the turn that lays each on its twin
+        (:meth:`_turn_onto`), a few times over: from the step of the search nearest a true
+        copy's turn, that comes to rest on it.
+        """
+        found = []
+        for R in starts:
+            for _ in range(iterations):
+                R = PointCloud._turn_onto(p_b, p_a[tree.query(p_b @ R.T)[1]])
+            laid = p_b @ R.T
+            away = tree.query(laid)[0]
+            if float(away.max()) > tolerance:
                 continue
-            if use_normals:
-                cand = np.einsum("pki,pi->pk", n_a[nn], n_b @ R.T)
-                eligible = dists <= tolerance
-                eligible[:, 0] = True
-                dots = np.where(eligible, cand, -np.inf).max(axis=1)
+            score = -float(away.mean())
+            if n_a is not None and n_b is not None:
+                dots = PointCloud._twin_dots(tree, laid, n_b @ R.T, n_a, tolerance)
                 if float(dots.mean()) < normal_threshold or bool((dots < 0.0).any()):
                     continue
                 score = float(dots.mean())
-            else:
-                score = -float(dists[:, 0].mean())
-            if best is None or score > best[0]:
-                best = (score, R)
-        return None if best is None else best[1]
+            found.append((score, R))
+        return [R for _, R in sorted(found, key=lambda one: -one[0])]
 
     @staticmethod
     def pca_transform(
@@ -109,7 +267,8 @@ class PointCloud:
         Parameters:
             points_a: (N, 3) array of points for the target shape.
             points_b: (N, 3) array of points for the source shape (to transform).
-            tolerance: Maximum allowed average distance for a valid match.
+            tolerance: The farthest a point of either shape may lie from the other's
+                nearest, once aligned.
             robust: If True, enables enhanced handling for:
                 - Cylindrical symmetry (eigenvalue degeneracy)
                 - Large point clouds (via sampling)
@@ -136,26 +295,14 @@ class PointCloud:
             if dependencies are unavailable.
 
         Note:
-            Requires numpy. scipy.spatial.KDTree is optional but strongly
-            recommended for performance; without it a brute-force scorer is
-            used and the Kabsch spin refinement (off-grid rotations around a
-            symmetric axis at tight tolerance) is unavailable.
+            Requires numpy. With no scipy the answer is the same and takes a few
+            times longer (:class:`_Nearest`).
         """
         try:
             import numpy as np
             import itertools
         except ImportError:
             return None
-
-        try:
-            from scipy.spatial import KDTree
-        except ImportError:
-            # The brute-force scorer below handles robust mode too (slower,
-            # bounded memory); only the Kabsch spin refinement stays
-            # scipy-gated. Environments without scipy (e.g. Blender's
-            # bundled Python) still match — a copy at an off-grid spin angle
-            # may need scipy to pass at tight tolerance.
-            KDTree = None
 
         pts_a = np.array(points_a)
         pts_b = np.array(points_b)
@@ -294,101 +441,48 @@ class PointCloud:
             else:
                 candidate_rotations.append(R_base)
 
-        # 7. Score all candidates in one vectorized pass. Symmetric shapes
-        # produce 24 × 24 = 576 candidates; querying them per-rotation in a
-        # Python loop dominated the whole instancing pipeline, while a single
-        # stacked KDTree query is one C call.
-        r_stack = np.array(candidate_rotations)  # (K, 3, 3)
-        # out[k, n] = R_k @ p_b[n]  ==  p_b @ R_k.T
-        rotated = np.einsum("kij,nj->kni", r_stack, p_b_work)
+        # Each turn once: a quarter turn of the axes about a symmetric axis is six of its spins
+        # too, so the 576 are 144, four times each.
+        turns = np.array(candidate_rotations)  # (K, 3, 3)
+        _, first = np.unique(turns.round(9) + 0.0, axis=0, return_index=True)
+        turns = turns[np.sort(first)]
 
-        # Hard edges duplicate a position with different normals; pairing a
-        # rotated point with the single nearest neighbor can then pick the
-        # wrong coincident twin and veto a true rigid copy. Each point
-        # therefore scores by its best-agreeing neighbor among the K nearest
-        # that sit within the positional tolerance (the nearest always
-        # counts, so non-duplicated points behave exactly as before).
-        agreements = None
-        flip_fracs = None
-        k_twins = min(4, len(p_a_work)) if use_normals else 1
-        if KDTree:
-            tree = KDTree(p_a_work)
-            dists, nn = tree.query(rotated.reshape(-1, 3), k=k_twins)
-            if k_twins == 1:
-                dists = dists.reshape(-1, 1)
-                nn = nn.reshape(-1, 1)
-            avg_dists = dists[:, 0].reshape(len(r_stack), -1).mean(axis=1)
-            if use_normals:
-                rot_n = np.einsum("kij,nj->kni", r_stack, n_b_work).reshape(-1, 3)
-                cand = np.einsum("pki,pi->pk", n_a_work[nn], rot_n)
-                eligible = dists <= tolerance
-                eligible[:, 0] = True
-                dots = np.where(eligible, cand, -np.inf).max(axis=1)
-                dots = dots.reshape(len(r_stack), -1)
-                agreements = dots.mean(axis=1)
-                flip_fracs = (dots < 0.0).mean(axis=1)
+        # 7. Those that lay the points within tolerance, best first.
+        tree = PointCloud._tree(p_a_work)
+        within, avg_dists = PointCloud._turns_within(tree, turns, p_b_work, tolerance)
+        fits = turns[within]
+        if within.size and use_normals:
+            # Among geometric fits, the rotation must also align shading. Point positions
+            # alone cannot tell a symmetric shape from its flipped twin: the flip matches
+            # every vertex while inverting every normal. A true rigid copy aligns EVERY
+            # normal (float noise cannot drive a ~1 dot below zero), so a single flipped
+            # normal (e.g. a small asymmetric feature on an otherwise symmetric part)
+            # rejects the candidate outright.
+            dots = PointCloud._twin_dots(
+                tree,
+                np.einsum("kij,nj->kni", fits, p_b_work).reshape(-1, 3),
+                np.einsum("kij,nj->kni", fits, n_b_work).reshape(-1, 3),
+                n_a_work,
+                tolerance,
+            ).reshape(len(fits), -1)
+            agreements = dots.mean(axis=1)
+            valid = (agreements >= normal_threshold) & ~(dots < 0.0).any(axis=1)
+            fits = fits[valid][np.argsort(-agreements[valid], kind="stable")]
         else:
-            # Brute-force fallback: loop per rotation to bound memory at
-            # (N, M) instead of (K, N, M).
-            a_sq = np.sum(p_a_work**2, axis=1)
-            b_sq = np.sum(p_b_work**2, axis=1)
-            avg_dists = np.empty(len(r_stack))
-            if use_normals:
-                agreements = np.empty(len(r_stack))
-                flip_fracs = np.empty(len(r_stack))
-            for k in range(len(r_stack)):
-                dists_sq = (
-                    b_sq[:, np.newaxis]
-                    + a_sq[np.newaxis, :]
-                    - 2 * np.dot(rotated[k], p_a_work.T)
-                )
-                nn_k = dists_sq.argmin(axis=1)
-                min_dists = np.sqrt(np.maximum(dists_sq[np.arange(len(nn_k)), nn_k], 0))
-                avg_dists[k] = min_dists.mean()
-                if use_normals:
-                    rot_n_k = n_b_work @ r_stack[k].T
-                    kk = min(k_twins, dists_sq.shape[1])
-                    part = np.argpartition(dists_sq, kk - 1, axis=1)[:, :kk]
-                    d_part = np.sqrt(
-                        np.maximum(np.take_along_axis(dists_sq, part, axis=1), 0)
-                    )
-                    cand = np.einsum("pki,pi->pk", n_a_work[part], rot_n_k)
-                    eligible = d_part <= tolerance
-                    rows = np.arange(len(d_part))
-                    eligible[rows, d_part.argmin(axis=1)] = True
-                    dots_k = np.where(eligible, cand, -np.inf).max(axis=1)
-                    agreements[k] = dots_k.mean()
-                    flip_fracs[k] = (dots_k < 0.0).mean()
+            fits = fits[np.argsort(avg_dists, kind="stable")]
 
-        best_matrix = None
-        within = avg_dists <= tolerance
-        if within.any():
-            if agreements is not None:
-                # Among geometric fits, the rotation must also align shading.
-                # Point positions alone cannot tell a symmetric shape from its
-                # flipped twin — the flip matches every vertex while inverting
-                # every normal. A true rigid copy aligns EVERY normal (float
-                # noise cannot drive a ~1 dot below zero), so a single flipped
-                # normal (e.g. a small asymmetric feature on an otherwise
-                # symmetric part) rejects the candidate outright.
-                valid = within & (agreements >= normal_threshold) & (flip_fracs <= 0.0)
-                if valid.any():
-                    candidates_idx = np.flatnonzero(valid)
-                    best_matrix = r_stack[
-                        int(candidates_idx[np.argmax(agreements[candidates_idx])])
-                    ]
-            else:
-                best_matrix = r_stack[int(np.argmin(avg_dists))]
+        def holds(turn: "np.ndarray") -> bool:
+            """Every point of both, not only those that were asked."""
+            return PointCloud._lies_on(p_b @ turn.T, p_a, tolerance, tree)
 
-        if best_matrix is None and robust and KDTree is not None:
+        R = next(filter(holds, fits), None)
+        if R is None and robust:
             # The discrete search quantizes spin around a symmetric axis to
             # 15° — a copy rotated by an arbitrary angle lands NEAR a
-            # candidate but outside a tight tolerance. Kabsch-refine the
-            # best coarse candidates onto the exact rotation; acceptance
-            # still applies the strict tolerance and normals gates.
-            best_matrix = PointCloud._refine_rotation(
-                r_stack,
-                avg_dists,
+            # candidate but outside a tight tolerance.
+            near = PointCloud._nearest_turns(tree, turns, p_b_work, PointCloud._REFINED)
+            settled = PointCloud._refine_rotation(
+                turns[near],
                 p_a_work,
                 p_b_work,
                 n_a_work if use_normals else None,
@@ -397,11 +491,11 @@ class PointCloud:
                 normal_threshold,
                 tree,
             )
-        if best_matrix is None:
+            R = next(filter(holds, settled), None)
+        if R is None:
             return None
 
         # Construct 4x4 Matrix (Row-Major)
-        R = best_matrix
         T = c_a - R @ c_b
 
         M = np.eye(4)
@@ -414,39 +508,94 @@ class PointCloud:
     def nn_query(target: "np.ndarray", query: "np.ndarray", k: int = 1):
         """Nearest-neighbor distances/indices of *query* points against *target*.
 
-        Always returns ``(dists, idx)`` shaped ``(len(query), k)`` regardless
-        of backend or ``k``. Uses ``scipy.spatial.KDTree`` when available,
-        otherwise a chunked brute-force scan (bounded memory, identical
-        results). Caller clamps ``k <= len(target)``.
+        Always returns ``(dists, idx)`` shaped ``(len(query), k)``, with scipy or
+        without. Caller clamps ``k <= len(target)``.
+        """
+        dists, idx = PointCloud._tree(target).query(query, k=k)
+        return dists.reshape(-1, k), idx.reshape(-1, k)
+
+    @staticmethod
+    def traded(before: Any, after: Any, groups: Any, within: Any, own: bool = False) -> "np.ndarray":
+        """Which points have the number of another part's point now: as booleans.
+
+        Like parts joined in another order leave a mesh whose faces read the same by number, and whose
+        numbers name other vertices. A part's did where each of its points stands where one did, and each
+        place it left is taken, by the points of such parts. The rest keep their numbers: a part that an
+        edit moved leaves a place empty, or stands where nothing did; one turned onto itself stands on
+        its own places; and where the mesh moved as one, turned or mirrored, so did every number.
+
+        Parameters:
+            before: ``(n, 3)``.
+            after: The same number of points, as they stand now.
+            groups: Rows of points that belong together, ``(m, k)``: a mesh's faces. A part is what
+                they join; a point in none is not asked.
+            within: How near a place counts as being there, one distance or one a point.
+            own: Name those two as well: a part on its own places, and a mesh moved as one. One dealt new
+                numbers there stands just so, and only what its points carry can tell the two apart.
+
+        Example:
+            >>> before = [[0, 0, 0], [1, 0, 0], [5, 0, 0], [6, 0, 0]]
+            >>> bool(PointCloud.traded(before, before[2:] + before[:2], [[0, 1], [2, 3]], 1e-6).all())
+            True
         """
         import numpy as np
+        from pythontk.math_utils._math_utils import MathUtils
 
-        try:
-            from scipy.spatial import KDTree
+        before, after = (np.asarray(p, dtype=float).reshape(-1, 3) for p in (before, after))
+        count, groups = len(before), np.asarray(groups, dtype=np.int64)
+        within = np.broadcast_to(np.asarray(within, dtype=float), count)
+        part = np.asarray(MathUtils.connected_components(count, groups), dtype=np.int64)
+        used = np.unique(groups)
+        traded = PointCloud._took_places(before, after, part, used, within)
+        if own or not traded.any():
+            return traded
+        if PointCloud._moved_as_one(*(rows[used] for rows in (before, after, part, within))):
+            return np.zeros(count, dtype=bool)
+        used = used[traded[used]]  # each part in a room of its own: what still takes places there takes its own
+        room = part[:, None] * [4 * (np.ptp(before[used], axis=0).max() + within[used].max()), 0, 0]
+        return traded & ~PointCloud._took_places(before + room, after + room, part, used, within)
 
-            dists, idx = KDTree(target).query(query, k=k)
-            if k == 1:
-                dists, idx = dists.reshape(-1, 1), idx.reshape(-1, 1)
-            return dists, idx
-        except ImportError:
-            pass
+    @staticmethod
+    def _took_places(before, after, part, used, within) -> "np.ndarray":
+        """The points, of those *used*, of each *part* that moved, whose points all stand where points of
+        such parts did, and whose places are all taken by them: as booleans."""
+        import numpy as np
+        from pythontk.math_utils._math_utils import MathUtils
+        from pythontk.math_utils.triangle_tree import TriangleTree
 
-        t_sq = np.sum(target**2, axis=1)
-        out_d = np.empty((len(query), k))
-        out_i = np.empty((len(query), k), dtype=int)
-        chunk = max(1, int(4e6 // max(len(target), 1)))  # ~32MB per block
-        for start in range(0, len(query), chunk):
-            q = query[start : start + chunk]
-            d_sq = np.sum(q**2, axis=1)[:, None] + t_sq[None, :] - 2.0 * (q @ target.T)
-            part = np.argpartition(d_sq, k - 1, axis=1)[:, :k]
-            # The expanded form cancels, erring by about eps * |q|^2 (1.5e-8 on
-            # a unit grid, past 1e-6 near 100 units): the k it picked are
-            # measured again directly.
-            d_part = np.linalg.norm(q[:, None, :] - target[part], axis=2)
-            order = np.argsort(d_part, axis=1)
-            out_d[start : start + chunk] = np.take_along_axis(d_part, order, axis=1)
-            out_i[start : start + chunk] = np.take_along_axis(part, order, axis=1)
-        return out_d, out_i
+        may = np.zeros(int(part.max(initial=-1)) + 1, dtype=bool)
+        may[part[used[np.linalg.norm(after - before, axis=1)[used] > within[used]]]] = True  # the parts that moved
+        links = []
+        # Does each stand where one of them did? One point of each first: most that moved did not trade. And
+        # is each place taken by one of them?
+        for places, points, first in ((before, after, True), (before, after, False), (after, before, False)):
+            rows = used[may[part[used]]]
+            places = TriangleTree(places[rows], np.repeat(np.arange(len(rows)), 3))
+            asked = rows[np.unique(part[rows], return_index=True)[1]] if first else rows
+            found = places.nearest(points[asked], within=within[asked]).triangles
+            may[part[asked[found < 0]]] = False
+            links.append(np.stack([part[asked], part[rows[found]]], axis=1)[found >= 0])
+        # Those that take each other's places trade them together, or not at all.
+        links = np.concatenate(links)
+        joined = np.asarray(MathUtils.connected_components(len(may), links[may[links[:, 0]]]), dtype=np.int64)
+        broken = np.zeros(len(may), dtype=bool)
+        broken[joined[~may]] = True
+        return (may & ~broken[joined])[part]
+
+    @staticmethod
+    def _moved_as_one(before, after, part, within) -> bool:
+        """Whether one motion, turned or mirrored, took every point where it stands. Not where each part
+        only slid, the way copies stand: two panes that traded places are each other's mirror image."""
+        import numpy as np
+
+        if not np.isfinite(after).all():
+            return False
+        moved, (_, first, of) = after - before, np.unique(part, return_index=True, return_inverse=True)
+        if (np.linalg.norm(moved - moved[first][of], axis=1) <= within).all():
+            return False
+        flat = np.c_[before - before.mean(axis=0), np.ones(len(before))]
+        due = flat @ np.linalg.lstsq(flat, after, rcond=None)[0]
+        return bool((np.linalg.norm(due - after, axis=1) <= within).all())
 
     @staticmethod
     def match_one_to_one(sources, targets, tolerance: float = 1e-6) -> List[int]:
@@ -558,43 +707,40 @@ class PointCloud:
         sample_size: int = 500,
         symmetry_threshold: float = 0.1,
     ) -> Tuple[bool, Optional[List[float]]]:
-        """Three-stage identity test between two equal-count point clouds.
+        """Whether two clouds of as many points are one, and the transform that lays the
+        first on the second.
 
-        The shared verification pipeline behind auto-instancing (both the
-        Maya and Blender adapters feed it object-space vertices + per-vertex
-        shading normals):
+        Every point must lie within *tolerance* of its twin, and every point of both must
+        be one: one vertex moved further makes another shape. The first of these that
+        does it is taken:
 
-        1. **Fast ordered** — max per-vertex deviation ``<= tolerance``
-           assuming identical ordering, then normal agreement.
-        2. **Unordered identity** — max nearest-neighbor distance
-           ``<= tolerance`` (K=4 twin candidates per vertex: CAD hard edges
-           duplicate a position with different normals, and the wrong
-           coincident twin must not veto a true copy).
-        3. **Rigid / uniform-scale alignment** — clouds centered; when
-           ``scale_tolerance > 0`` the candidate is RMS-radius-normalized
-           onto the target (UNIFORM scale only — per-axis whitening erases
-           proportions and is deliberately not offered); then the robust
-           :meth:`pca_transform` rotation search runs at the strict
-           ``tolerance`` with the same flip-free normal gate.
+        1. **As they lie, by number**.
+        2. **Turned, by number**: a copy whose transform was baked into its points keeps
+           their order, and the turn is solved outright. Before the places are asked: a
+           symmetric body lies on itself in many ways, and one alone puts each point on
+           its own twin, and with it what the point carries (a label's UV).
+        3. **As they lie, by place** (CAD hard edges give a position several points, so a
+           point's twin is the best shaded of the nearest).
+        4. **Turned, by place**: :meth:`pca_transform`'s search.
 
-        Normal gate (stages 1-2, and inside ``pca_transform`` for stage 3):
-        mean best-twin dot ``>= normal_threshold`` AND zero flipped normals —
-        positions alone cannot distinguish a symmetric shape from its flipped
-        twin. Skipped when either normal array is missing or mismatched.
+        For the turns, both are centered and, where ``scale_tolerance > 0``, the second is
+        brought to the first's RMS radius: UNIFORM size only, since a scale an axis would
+        erase the proportions. *tolerance* is then at the first's size.
 
-        ``uvs_identical`` is an optional lazy callback evaluated only when a
-        stage-1/2 positional match succeeds; returning False hard-rejects the
-        pair (mirrors "identical geometry but different UV layout is not an
-        instance"). Stage 3 does not re-check UVs — they are compared
-        index-wise, meaningless after a reordering/rotation solve.
+        The normals must agree too: a mean dot ``>= normal_threshold`` and none flipped.
+        Positions alone cannot tell a symmetric shape from its flipped twin. Skipped where
+        either array is missing or has another count.
+
+        Parameters:
+            uvs_identical: Asked where the points agree by number, or as they lie; the
+                pair is refused where it returns False. Not asked of a turn found by
+                place: UVs are compared by number, which means nothing there.
 
         Returns:
-            ``(matched, matrix)`` — matrix is ``None`` for an identity match
-            (stages 1-2), or a flat 16-element ROW-MAJOR 4x4 (row-vector
-            convention, translation in row 3) mapping cloud-a geometry onto
-            cloud-b: ``p @ M = R·s·(p - c_a) + c_b``. With
-            ``scale_tolerance > 0`` the linear block carries rotation times
-            the uniform scale ratio (candidate's true size).
+            ``(matched, matrix)`` — matrix is ``None`` where the two lie on each other
+            already, or a flat 16-element ROW-MAJOR 4x4 (row-vector convention,
+            translation in row 3) mapping cloud-a geometry onto cloud-b:
+            ``p @ M = R·s·(p - c_a) + c_b``, the size in its linear block.
         """
         import numpy as np
 
@@ -610,13 +756,13 @@ class PointCloud:
             if len(n_a) != len(pts_a) or len(n_b) != len(pts_b):
                 n_a = n_b = None
 
-        def normals_agree(idx=None, idx_valid=None) -> bool:
+        def normals_agree(idx=None, idx_valid=None, turn=None) -> bool:
             # A true copy aligns EVERY normal (float noise cannot drive a ~1
             # dot below zero) — a single flipped normal rejects the match.
             if n_a is None:
                 return True
             if idx is None:
-                dots = np.sum(n_a * n_b, axis=1)
+                dots = np.sum(n_a * (n_b if turn is None else n_b @ turn.T), axis=1)
             else:
                 cand = np.einsum("pki,pi->pk", n_b[idx], n_a)
                 if idx_valid is not None:
@@ -626,10 +772,9 @@ class PointCloud:
                 (dots < 0.0).any()
             )
 
-        # Stage 1 — fast ordered path. A failed normal check falls through
-        # rather than rejecting: the PCA path can still find a rotation
-        # aligning both points AND normals (a flipped-authored plate matches
-        # under a real 180° rotation).
+        # As they lie, by number. A failed normal check falls through rather than
+        # rejecting: a turn may still align both points AND normals (a flipped-authored
+        # plate matches under a real 180° rotation).
         if (
             len(pts_a) == 0
             or float(np.max(np.linalg.norm(pts_a - pts_b, axis=1))) <= tolerance
@@ -639,20 +784,7 @@ class PointCloud:
             if len(pts_a) == 0 or normals_agree():
                 return True, None
 
-        # Stage 2 — unordered identity (reordered vertices, same local space).
-        k_twins = min(4, len(pts_b))
-        dists, nn_idx = PointCloud.nn_query(pts_b, pts_a, k=k_twins)
-        if float(np.max(dists[:, 0])) <= tolerance:
-            if uvs_identical is not None and not uvs_identical():
-                return False, None
-            idx_valid = dists <= tolerance
-            idx_valid[:, 0] = True  # the nearest is always a candidate
-            if normals_agree(idx=nn_idx, idx_valid=idx_valid):
-                return True, None
-
-        # Stage 3 — center both clouds. Deliberately NO pure-translation
-        # acceptance here: a frozen-at-offset copy must remain distinct from
-        # a transform-translated one in strict leaf-instancing.
+        # Turned: both centered.
         c_a = pts_a.mean(axis=0)
         c_b = pts_b.mean(axis=0)
         p_a = pts_a - c_a
@@ -670,36 +802,40 @@ class PointCloud:
             if abs(scale - 1.0) > 1e-9:
                 p_b = p_b * scale
 
-        matrix_list = PointCloud.pca_transform(
-            p_a,
-            p_b,
-            tolerance=tolerance,
-            robust=True,
-            sample_size=sample_size,
-            symmetry_threshold=symmetry_threshold,
-            normals_a=n_a,
-            normals_b=n_b,
-            normal_threshold=normal_threshold,
-        )
-        if not matrix_list:
-            return False, None
+        # The turn of b onto a; as p @ R, a's onto b.
+        turn = PointCloud._turn_onto(p_b, p_a)
+        laid = np.linalg.norm(p_b @ turn.T - p_a, axis=1).max() <= tolerance
+        if laid and normals_agree(turn=turn):
+            if uvs_identical is not None and not uvs_identical():
+                return False, None
+        else:
+            # As they lie, by place (the same points in another order).
+            if PointCloud._lies_on(pts_a, pts_b, tolerance):
+                if uvs_identical is not None and not uvs_identical():
+                    return False, None
+                dists, nn_idx = PointCloud.nn_query(pts_b, pts_a, k=min(4, len(pts_b)))
+                idx_valid = dists <= tolerance
+                idx_valid[:, 0] = True  # the nearest is always a candidate
+                if normals_agree(idx=nn_idx, idx_valid=idx_valid):
+                    return True, None
+            matrix_list = PointCloud.pca_transform(
+                p_a,
+                p_b,
+                tolerance=tolerance,
+                robust=True,
+                sample_size=sample_size,
+                symmetry_threshold=symmetry_threshold,
+                normals_a=n_a,
+                normals_b=n_b,
+                normal_threshold=normal_threshold,
+            )
+            if not matrix_list:
+                return False, None
+            turn = np.array(matrix_list, dtype=float).reshape(4, 4)[:3, :3].T
 
-        m = np.array(matrix_list, dtype=float).reshape(4, 4)
-        # pca_transform's matrix maps cloud-b onto cloud-a (row-vector
-        # q @ M = R·(q - c_b) + c_a). The instancing contract needs the
-        # OPPOSITE direction — prototype (a) geometry onto the candidate
-        # (b) — so invert the rotation by transposing the linear block
-        # before rebuilding the translation row. (The historical in-DCC
-        # version skipped this transpose; the bug was masked because every
-        # path that exercised it either canonicalized first — rel becomes
-        # identity — or used symmetric rotations where R == R.T.)
-        m[:3, :3] = m[:3, :3].T
-        if scale != 1.0:
-            # The rotation was solved with the candidate pre-scaled
-            # (R·(scale·(q - c_b)) ≈ p - c_a): fold the scale back out so
-            # the matrix maps cloud-a geometry onto the candidate's true
-            # size (the instance transform carries the scale).
-            m[:3, :3] /= scale
+        # The second was solved for at the first's size: back to its own.
+        m = np.eye(4)
+        m[:3, :3] = turn / scale
         # Translation: T = c_b - (c_a @ M), row-vector convention, so that
         # p @ M = (1/s)·R.T·(p - c_a) + c_b.
         v_ca = np.array([c_a[0], c_a[1], c_a[2], 1.0])

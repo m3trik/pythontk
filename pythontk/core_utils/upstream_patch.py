@@ -29,10 +29,24 @@ So a patch declares four things, and the machinery is the rest:
       against the STOCK code and returns whether it is still present.
 
 The probe is what makes the patch removable. A test sweeps
-:meth:`UpstreamPatch.registry` and asserts every patch is still needed; the day
-upstream lands the fix that test fails, names the patch, and the patch is
-deleted -- rather than being carried for years because nobody could prove it was
-safe to drop.
+:meth:`UpstreamPatch.registry` and asserts no patch has a
+:meth:`~UpstreamPatch.verdict`; the day upstream lands the fix that test fails,
+names the patch, and the patch is deleted -- rather than being carried for years
+because nobody could prove it was safe to drop.
+
+**Two versions at once.** A fix reaches one supported version while an older one
+still has the defect (one release of a host application ships an older build of a
+plug-in, its next update a newer one).
+Such a patch states ``fixed_in``, beside ``version`` (what this host runs) and
+``oldest`` (the oldest version its package supports), and three things follow:
+
+    * :meth:`~UpstreamPatch.applied` corrects the versions before the fix and
+      steps aside from it on; code of ours that works around the defect asks
+      :attr:`~UpstreamPatch.needed`.
+    * The sweep holds on both: the probe must reproduce the defect before
+      ``fixed_in`` and find it gone from there on.
+    * The patch is due for deletion when ``oldest`` reaches ``fixed_in``, which
+      the sweep says on any host.
 
 A patch that declares no replacement is a **stand-in**: a gap upstream (a form
 a standard does not have yet) that our own code fills. Nothing is swapped; its
@@ -53,6 +67,8 @@ import importlib
 import inspect
 import logging
 from typing import Any, Callable, Dict, List, Optional, Tuple
+
+from pythontk.core_utils.deprecation import Deprecation
 
 __all__ = ["UpstreamPatch"]
 
@@ -77,6 +93,12 @@ class UpstreamPatch:
             decide, a year from now, whether the patch is still earning its
             place.
         tracker: The upstream issue/PR, when one exists.
+        version: Returns the upstream version this host runs (``"0.32.0"``).
+            Asked on use, never at declaration.
+        oldest: The oldest upstream version the package supports. One mapping of
+            the two per upstream serves every patch of it (``**THE_PLUGIN``).
+        fixed_in: The first upstream version with the fix; stated once one has
+            it while an older one is supported. Needs *version* and *oldest*.
 
     Example::
 
@@ -111,6 +133,9 @@ class UpstreamPatch:
         *,
         reason: str,
         tracker: Optional[str] = None,
+        version: Optional[Callable[[], str]] = None,
+        oldest: Optional[str] = None,
+        fixed_in: Optional[str] = None,
     ) -> None:
         if ":" not in target:
             raise ValueError(
@@ -121,6 +146,13 @@ class UpstreamPatch:
             # justification is not written down cannot be reviewed, and reviewing
             # it is the only way it ever gets removed.
             raise ValueError(f"{name}: a patch must say what it corrects")
+        if fixed_in and not (version and oldest):
+            raise ValueError(
+                f"{name}: fixed_in={fixed_in!r} needs version (what this host runs) and "
+                "oldest (what the package still supports) to be told apart from"
+            )
+        for stated in filter(None, (oldest, fixed_in)):
+            Deprecation.version_key(stated)  # one that cannot be compared never retires
         existing = UpstreamPatch._registry.get(name)
         if existing is not None and existing.target != target:
             raise ValueError(
@@ -135,6 +167,9 @@ class UpstreamPatch:
         self.target = target
         self.reason = reason
         self.tracker = tracker
+        self.version = version
+        self.oldest = oldest
+        self.fixed_in = fixed_in
         self._replacement: Optional[Callable] = None
         self._probe: Optional[Callable[[], bool]] = None
         self._misfit_said = False
@@ -190,6 +225,16 @@ class UpstreamPatch:
         """Whether :attr:`target` resolves in this host."""
         return self._resolve()[0] is not None
 
+    @property
+    def needed(self) -> bool:
+        """Whether this host's version is one from before :attr:`fixed_in`: what
+        code of ours that works around the defect asks at run time. True where no
+        fix is stated. Compares versions, never runs the probe."""
+        if not self.fixed_in:
+            return True
+        key = Deprecation.version_key
+        return key(self.version()) < key(self.fixed_in)
+
     def _fits(self, original: Any) -> bool:
         """Whether the replacement takes every call *original* does, counted by
         place: upstream's own calls reach it, and one that passes a parameter it
@@ -213,8 +258,9 @@ class UpstreamPatch:
     def applied(self):
         """Swap the replacement in for the duration of the block.
 
-        A no-op when the target does not resolve or no replacement was declared,
-        so a caller never has to ask whether the host ships the module; and, said
+        A no-op when the target does not resolve, no replacement was declared or
+        this version has the fix (:attr:`needed`), so a caller never has to ask
+        what the host ships; and, said
         once, when this version's attribute takes other parameters than the
         replacement was written for (:meth:`_fits`). Restores
         on the way out however the block ends, and nests safely: an inner block
@@ -230,11 +276,11 @@ class UpstreamPatch:
 
         Yields:
             True while the replacement is in place; False when the block runs
-            against the stock attribute (no target here, no replacement, or one
-            that does not fit).
+            against the stock attribute (no target here, no replacement, one
+            that does not fit, or a version with the fix).
         """
         owner, attribute = self._resolve()
-        if owner is None or self._replacement is None:
+        if owner is None or self._replacement is None or not self.needed:
             yield False
             return
         stored = getattr(owner, "__dict__", {}).get(attribute, _MISSING)
@@ -307,6 +353,36 @@ class UpstreamPatch:
                 "the probe cannot say anything about it."
             )
         return bool(self._probe())
+
+    def verdict(self) -> Optional[str]:
+        """What a sweep has to say of this patch in this host, or None while it
+        stands as declared: what is due (its deletion, or a ``fixed_in`` to state)
+        and why. Runs the probe, except where :attr:`oldest` already has the fix.
+
+        Raises:
+            RuntimeError: As :meth:`still_needed`.
+        """
+        key = Deprecation.version_key
+        if self.fixed_in and key(self.oldest) >= key(self.fixed_in):
+            return (
+                f"{self.name}: every supported version has the fix (in {self.fixed_in}, the oldest is "
+                f"{self.oldest}) -- DELETE the correction: {self.reason}"
+            )
+        present = self.still_needed()
+        here = f"version {self.version()}" if self.version else "this version"
+        if not self.fixed_in:
+            if present:
+                return None
+            older = (
+                f", or state fixed_in while an older supported one (from {self.oldest}) still has the defect"
+                if self.oldest
+                else ""
+            )
+            return f"{self.name}: upstream has the fix in {here} -- DELETE the correction{older}: {self.reason}"
+        if present is self.needed:
+            return None
+        state = "still has the defect" if present else "already has the fix"
+        return f"{self.name}: {here} {state}, so fixed_in={self.fixed_in!r} is not where it was fixed"
 
     # ------------------------------------------------------------------ reporting
     @classmethod

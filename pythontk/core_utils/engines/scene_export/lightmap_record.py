@@ -26,6 +26,7 @@ Change a field together with its producers, and bump the version it is
 declared under (``SceneRecords.LIGHTMAPS.version``).
 """
 
+import json
 from dataclasses import dataclass
 from typing import (
     Any,
@@ -65,14 +66,15 @@ class LightmapBox(SchemaSpec):
 
 @dataclass
 class LightmapNode(SchemaSpec):
-    """A mesh node, named as an ``objects`` entry names its object."""
+    """A mesh node, pointed at as an ``objects`` entry points at its object."""
 
     TYPED = True
 
     name: str = _field(
-        help="The node's name as the file spells it, namespace included.",
+        help="The node's name: a label.",
         required=True,
     )
+    name_id: str = _field(help="The id the node carries in the file; absent: the file does not hold it.")
     hierarchy: List[str] = _field(
         help="Its path from the scene root: each name from the root down, its own last.",
         required=True,
@@ -159,13 +161,10 @@ class LightmapEntry(SchemaSpec):
     TYPED = True
 
     name: str = _field(
-        help=(
-            "The object's node name as the file spells it, namespace included "
-            "('NS:leaf'): the join key to the imported node, which a reader whose "
-            "import drops the namespace matches by the name after the last ':'."
-        ),
+        help="The object's node name, namespace included ('NS:leaf'): a label.",
         required=True,
     )
+    name_id: str = _field(help="The id the object carries in the file; absent: the file does not hold it.")
     map: str = _field(
         help=(
             "The lightmap image's file name, no folder; the deliverable carries "
@@ -185,8 +184,7 @@ class LightmapEntry(SchemaSpec):
     hierarchy: List[str] = _field(
         help=(
             "Its node's path from the scene root, each name from the root down "
-            "and its own last, namespaces kept: what tells apart objects that "
-            "share a name."
+            "and its own last, namespaces kept: a label, as the name is."
         ),
         required=True,
         default_factory=list,
@@ -237,9 +235,28 @@ class LightmapRecord(SchemaSpec):
     #: once, in its contract; no entry names it.
     UV_SET = 1
 
+    #: The property a bake marks each object it lit with, on the object: its
+    #: one declaration, which each host's ``LightmapRecords`` keeps under its
+    #: own name.
+    MARKER = "lightmapInfo"
+
     class UvSetRefused(ValueError):
         """A record that would read some object's map through the wrong UV
         set: its producer publishes none (:meth:`check_uv_sets`)."""
+
+    @staticmethod
+    def folderless_marker(text: Any) -> Optional[str]:
+        """*text*, an object's bake marker (:attr:`MARKER`), without the folder
+        an older bake kept on it (``dir``), which is its scene's to know
+        (``SceneRecords.LIGHTMAP_DIRS``); ``None`` when it names none."""
+        try:
+            marker = json.loads(text)
+        except (TypeError, ValueError):
+            return None
+        if not isinstance(marker, dict) or "dir" not in marker:
+            return None
+        del marker["dir"]
+        return json.dumps(marker)
 
     @classmethod
     def check_uv_sets(cls, placed: Iterable[Sequence[Any]], fix: str) -> None:
@@ -294,9 +311,9 @@ class LightmapRecord(SchemaSpec):
             logger: Where an authoring-time publish (a bake, a revert) says
                 the refusal, at warning.
             note: Takes the refusal's sentence instead -- an export's
-                producer passes ``ExportContext.note``: the export's report
-                says it, and the snapshot clears the record (a raise was a
-                failed producer, whose stale stored record shipped).
+                producer hands it to ``ExportContext.withhold``: the export's
+                report says it, the write ships none, and the scene keeps its
+                record.
         """
         try:
             return build()
@@ -306,43 +323,6 @@ class LightmapRecord(SchemaSpec):
             else:
                 logger.warning("%s", refusal)
             return None
-
-    @classmethod
-    def withheld(
-        cls,
-        ctx: Any,
-        store: Any,
-        placed: Callable[[], Iterable[Sequence[Any]]],
-        fix: str,
-    ) -> Dict[str, str]:
-        """``{"lightmaps": why}`` when the write of *ctx* ships the record
-        *store* holds as it stands and that copy is refused now, else ``{}``
-        -- what both hosts' ``LightmapRecords.withheld`` answer for
-        ``ExportContext.withheld``.
-
-        A hand-off ships the authored record as stored
-        (``ExportContext.refreshes``), and a lightmap set moved, renamed or
-        removed since the bake published leaves that copy reading a map
-        through the wrong UVs: refused as its producer refuses one
-        (:meth:`check_uv_sets`), the write ships no lightmaps and the scene
-        keeps its record. A write whose producer runs refuses for itself
-        (:meth:`unless_refused`).
-
-        Parameters:
-            ctx: The write's ``ExportContext``.
-            store: The scene's store.
-            placed: The host's :meth:`check_uv_sets` placements for what the
-                write ships, asked only when a current record is stored.
-            fix: The host's fix, as its producer states it.
-        """
-        spec = SceneRecords.LIGHTMAPS
-        if ctx.refreshes(spec) or not spec.is_current(spec.load(store)):
-            return {}
-        try:
-            cls.check_uv_sets(placed(), fix)
-        except cls.UvSetRefused as refusal:
-            return {spec.key: str(refusal)}
-        return {}
 
     @classmethod
     def payload(

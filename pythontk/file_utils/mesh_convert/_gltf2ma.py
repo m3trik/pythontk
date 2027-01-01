@@ -11,24 +11,24 @@ materials as ``standardSurface`` networks over the images written beside; LOD gr
 cameras and lights.
 
 The clips are read by the rule an FBX's takes are (:meth:`FbxFile.take_layout`): the
-ones that agree play, joined on the time line; each other is written whole as
-curves that drive nothing, with a ``network`` node that says what each would key
-(:attr:`GltfToMa.CLIP`), for the receiver to park. A file is written in centimeters, in the
-up axis asked for.
+ones that agree play, joined on the time line; each other is kept whole beside them, as
+Maya's Key Stash keeps a clip (``MaKeyStash``). A file is written in centimeters, in the up
+axis asked for.
 """
 
-import json
 import logging
 import os
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
 import numpy as np
 
-from pythontk.core_utils.handoff.manifest import HandoffManifest
+from pythontk.core_utils.engines.key_stash.key_stash_model import StashedClip
 from pythontk.file_utils.lod_chain import LodChain
 from pythontk.file_utils.ma_file.ma_eval import MaEval
+from pythontk.file_utils.ma_file.ma_key_stash import MaKeyStash
 from pythontk.file_utils.ma_file.ma_landing import MaLanding
 from pythontk.file_utils.ma_file.ma_parts import MaParts
+from pythontk.file_utils.ma_file.ma_scene import MaTextScene
 from pythontk.file_utils.ma_file.ma_shading import MaShading
 from pythontk.file_utils.ma_file.ma_text import MaText
 from pythontk.file_utils.mesh_convert._gltf_scene import (
@@ -41,7 +41,7 @@ from pythontk.file_utils.mesh_convert._gltf_scene import (
 from pythontk.file_utils.mesh_convert._lights import _Lights
 from pythontk.file_utils.mesh_convert.fbx_file import FbxFile, _FbxCurve
 from pythontk.file_utils.usd.layers import UsdLayers
-from pythontk.vid_utils._vid_utils import VidUtils
+from pythontk.math_utils.key_curve import CurveKey, KeyCurve
 
 logger = logging.getLogger(__name__)
 
@@ -52,8 +52,6 @@ _Plug = Tuple[Any, str]
 class _GltfToMaInternal:
     """What each part of a glTF is in Maya's terms."""
 
-    #: The ``network`` node of a clip that does not play: its name there, who it keys and with what.
-    CLIP, NODES, CURVES, KEYED = "gltfClip", "gltfNodes", "gltfCurves", "gltfKeyed"
     TYPES = {"LimbNode": "joint", "LodGroup": "lodGroup"}
     LIGHTS = {"point": "pointLight", "spot": "spotLight", "directional": "directionalLight"}
     #: A transform's channels: ``{path: its name}``.
@@ -224,7 +222,7 @@ class _GltfToMaInternal:
             seconds, rows, steps = self.scene.keys(path, track, place)
             times, name = [round(t * ticks) for t in seconds], self.CHANNELS[path]
             for axis, column in zip("XYZ", zip(*rows)):
-                add(self.made[place], f"{name}{axis}", MaLanding.CURVES[name], times, column, steps)
+                add(self.made[place], f"{name}{axis}", self.parts.curves_as(self.made[place], f"{name}{axis}"), times, column, steps)
         for key, track in clip.weights.items():
             seconds, rows, steps = self.scene.weights(key, track)
             times = [round(t * ticks) for t in seconds]
@@ -247,14 +245,18 @@ class _GltfToMaInternal:
         """A curve of these keys, but those a held value has no use for."""
         name = "".join(c if c.isalnum() else "_" for c in plug.rstrip("]"))
         curve = self.ma.make(kind, f"{node.name}_{name}", None, 'setAttr ".tan" 2', 'setAttr ".wgt" no')
-        last = len(times) - 1
-        kept = [i for i in range(last + 1) if i in (0, last) or values[i - 1] != values[i] or values[i] != values[i + 1]]
-        rate = _Gltf.exact_rate(self.scene.fps) / FbxFile.TICKS_PER_SECOND
-        self.ma.run(curve, "ktv[]", [word for i in kept for word in (f"{times[i] * rate:.12g}", f"{values[i]:.9g}")], 2)
+        kept, frames = self._kept(times, values)
+        self.ma.run(curve, "ktv[]", [word for i, frame in zip(kept, frames) for word in (f"{frame:.12g}", f"{values[i]:.9g}")], 2)
         if any(steps):
             self.ma.run(curve, "kot[]", ["5" if steps[i] else "2" for i in kept])
-        self.keys += len(kept)
         return curve
+
+    def _kept(self, times: Sequence[int], values: Sequence[float]) -> Tuple[List[int], List[float]]:
+        """Which keys say more than a held value does, and the frame of each."""
+        last, rate = len(times) - 1, _Gltf.exact_rate(self.scene.fps) / FbxFile.TICKS_PER_SECOND
+        kept = [i for i in range(last + 1) if i in (0, last) or values[i - 1] != values[i] or values[i] != values[i + 1]]
+        self.keys += len(kept)
+        return kept, [times[i] * rate for i in kept]
 
     def _play(self, held: Sequence[Dict[Any, Any]]) -> None:
         """Key the scene by the clips that play, each channel's keys joined into one curve."""
@@ -271,24 +273,15 @@ class _GltfToMaInternal:
             steps = [bool(flag & self._CONSTANT) for flag, count in zip(flags, counts) for _ in range(count)]
             self.ma.wire(self._curve(node, key[1], kind, times, values, steps), "o", node, key[1])
 
-    def _park(self, name: str, held: Dict[Any, Any]) -> None:
-        """Write the clip *name* whole beside what plays: curves that drive nothing, each
-        held by a node that says what it would key."""
-        ma = self.ma
-        clip = ma.make("network", self.CLIP, None, 'addAttr -ci true -sn "{0}" -ln "{0}" -dt "string"'.format(self.CLIP))
-        ma.say(clip, *(f'addAttr -ci true -m -sn "{word}" -ln "{word}" -at "message"' for word in (self.NODES, self.CURVES)))
-        ma.say(clip, 'addAttr -ci true -sn "{0}" -ln "{0}" -dt "string"'.format(self.KEYED))
-        ma.put(clip, self.CLIP, name, kind="string")
-        nodes: Dict[int, int] = {}
-        keyed = []
-        for index, ((uid, plug), (node, kind, curve)) in enumerate(held.items()):
-            if uid not in nodes:
-                nodes[uid] = len(nodes)
-                ma.wire(node, "msg", clip, f"{self.NODES}[{nodes[uid]}]")
-            steps = [bool(curve.flags[0] & self._CONSTANT)] * len(curve.times)
-            ma.wire(self._curve(node, plug, kind, curve.times, curve.values, steps), "msg", clip, f"{self.CURVES}[{index}]")
-            keyed.append([nodes[uid], plug])
-        ma.put(clip, self.KEYED, json.dumps(keyed), kind="string")
+    def _parked(self, name: str, held: Dict[Any, Any]) -> StashedClip:
+        """The clip *name* whole, as a person's Key Stash holds one."""
+        curves = []
+        for (_uid, plug), (node, _kind, curve) in held.items():
+            shape = "step" if curve.flags[0] & self._CONSTANT else "linear"
+            keys = [CurveKey(frame, float(curve.values[i]), interpolation=shape) for i, frame in zip(*self._kept(curve.times, curve.values))]
+            curves.append({"node": node, "plug": plug, "curve": KeyCurve(keys)})
+        file = os.path.basename(self.scene.doc.path)
+        return StashedClip(0, name, [], curves, metadata={"source": os.path.splitext(file)[1][1:].lower(), "path": file, "take": name})
 
     def _animate(self) -> None:
         clips = {clip.name: self._channels(clip) for clip in self.scene.clips}
@@ -297,8 +290,8 @@ class _GltfToMaInternal:
             return
         layout = self._layout(clips)
         self._play([clips[name] for name in layout["live"]])
+        MaKeyStash.write(MaTextScene(self.ma), "", [self._parked(name, clips[name]) for name in layout["stash"]], _Gltf.exact_rate(self.scene.fps))
         for name in layout["stash"]:
-            self._park(name, clips[name])
             logger.info("%s: %s is written beside what plays: %s", os.path.basename(self.scene.doc.path), name, layout["conflicts"].get(name))
         self.scene.report.update(playing=layout["live"], parked=layout["stash"])
 
@@ -310,7 +303,7 @@ class GltfToMa(_GltfToMaInternal):
         """The file, as a scene of text (``MaText``)."""
         scene, self.keys = self.scene.read(), 0
         self.unheld: Dict[str, None] = {}  # each custom property an attribute of Maya's stands in the way of
-        self.ma = MaText.new(linear="centimeter", angle="degree", time=VidUtils.get_frame_rate(scene.fps or 24.0))
+        self.ma = MaText.new(linear="centimeter", angle="degree", time=MaEval.rate(scene.fps or 24.0)[0])
         self.ma.file_info[MaEval.UP] = self.up_axis
         self.parts, self.shading = MaParts(self.ma), MaShading(self.ma)
         self.groups[None] = self.ma.find("initialShadingGroup")[0]
@@ -329,8 +322,8 @@ class GltfToMa(_GltfToMaInternal):
                 self.ma.wire(self.made[group], f"o[{index}]", self.made[place], "lodv")
         self._animate()
         landing = MaLanding(self.ma, {place.name: [node] for place, node in self.made.items()}, logger)
-        #: What the file does not state, or not whole: a receiver's to land.
-        self.left = landing.land(self._renamed(scene.sections()))
+        landing.land(scene.sections(), empties=scene.empties())
+        self.parts.restorable(MaEval(self.ma))
         self.notices = self.shading.notices + landing.notices
         if self.unheld:
             scene.report["skipped"].setdefault("custom properties", []).extend(self.unheld)
@@ -339,15 +332,6 @@ class GltfToMa(_GltfToMaInternal):
             logger.warning(notice)
         scene.report["keys"] = self.keys
         return self.ma
-
-    def _renamed(self, sections: Dict[str, Any]) -> Dict[str, Any]:
-        """*sections* with each material by the name its shader has here: one named as a
-        node of Maya's own is numbered."""
-        shaders = {made.name: self.groups[made.index].sources["surfaceShader"][0] for made in self.scene.materials if made.index is not None}
-        names = {name: self.ma.nodes[shader].name for name, shader in shaders.items()}
-        told = [dict(entry, name=names[entry["name"]]) for entry in sections[HandoffManifest.MATERIALS]]
-        every = [names.get(name, name) for name in sections[HandoffManifest.SCENE_MATERIALS]]
-        return {**sections, HandoffManifest.MATERIALS: told, HandoffManifest.SCENE_MATERIALS: every}
 
     @classmethod
     def gltf_to_ma(
@@ -367,7 +351,6 @@ class GltfToMa(_GltfToMaInternal):
             GltfDocument(src), texture_dir=texture_dir, include_animation=include_animation, fps=fps, up_axis=up_axis
         )
         build.state().write(dst)
-        HandoffManifest.build(**build.left).write(dst)
         said = build.scene.report
         logger.info(
             "gltf_to_ma: %s -> %s (%d node(s), %d mesh(es), %d material(s), %d texture(s), %d key(s)).",

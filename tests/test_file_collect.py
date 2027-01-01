@@ -9,6 +9,7 @@ moved whole. Real files in a scratch folder and the pure host are all a test
 needs.
 """
 
+import contextlib
 import os
 import posixpath
 from unittest import mock
@@ -53,13 +54,10 @@ class _CollectCase(BaseTestCase):
         """A directory junction *link* naming *target* (no elevation needed);
         removed -- never its target -- before the scratch folder is; skipped
         where none can be made."""
-        try:
-            import _winapi
-
-            _winapi.CreateJunction(os.path.normpath(target), os.path.normpath(link))
-        except (ImportError, AttributeError, OSError) as error:
-            self.skipTest(f"no directory junction can be made here: {error}")
-        self.addCleanup(lambda: os.path.lexists(link) and os.rmdir(link))
+        remove = ptk.TestSandbox.link_folder(link, target)
+        if remove is None:
+            self.skipTest("no folder link can be made here")
+        self.addCleanup(remove)
         return link
 
     @staticmethod
@@ -500,6 +498,115 @@ class TestApply(_CollectCase):
             {r["status"] for r in again.values()}, {FileCollect.IN_PLACE}
         )
         self.assertEqual({k: r["destination"] for k, r in again.items()}, moved)
+
+
+class TestAnswers(_CollectCase):
+    """A Collect driven by what a form was answered: folders and a mode by name."""
+
+    def setUp(self):
+        super().setUp()
+        self.wood = self._file("tex", "wood.png", data=b"wood")
+        self.host = PureCollectHost(
+            {"wood": self.wood, "lost": os.path.join(self.tmp, "gone", "brick.png")}
+        )
+        self.brick = self._file("search", "brick.png", data=b"brick")
+        self.answers = {
+            "source_dir": os.path.join(self.tmp, "search"),
+            "dest_dir": self.dest,
+            "mode": "Copy",
+        }
+
+    def test_a_mode_means_the_same_however_it_is_spelled(self):
+        for mode, meant in (
+            ("Move", "move"),
+            ("move", "move"),
+            ("Copy", "copy"),
+            ("", "copy"),
+            (None, "copy"),
+        ):
+            answers = dict(self.answers, mode=mode)
+            self.assertEqual(
+                FileCollect.read_answers(answers),
+                (self.answers["source_dir"], self.dest, meant),
+            )
+        self.assertEqual(FileCollect.read_answers({}), ("", "", "copy"))
+        self.assertEqual(
+            FileCollect.read_answers({"source_dir": None, "dest_dir": None}),
+            ("", "", "copy"),
+        )
+
+    def test_the_answers_plan_the_readers_and_what_the_host_adds(self):
+        more = self._file("tex", "bake.exr", data=b"bake")
+        asked = []
+
+        def extra(*answers):
+            asked.append(answers)
+            return [{"owner": "bake", "source": more, "kind": "lightmap"}]
+
+        rows = FileCollect(self.host).plan_answers(
+            ["wood", "lost"], self.answers, kind="texture", extra=extra
+        )
+        self.assertEqual(asked, [(self.answers["source_dir"], self.dest, "copy")])
+        self.assertEqual(
+            [(r["owner"], r["kind"], r["status"]) for r in rows],
+            [
+                ("wood", "texture", "relocate"),
+                ("lost", "texture", "relocate"),
+                ("bake", "lightmap", "relocate"),
+            ],
+        )
+        self.assertFalse(os.path.exists(self.dest), "a plan wrote")
+
+    def test_the_hosts_walk_ticks_the_searchs_progress(self):
+        said, ticks = [], []
+
+        @contextlib.contextmanager
+        def progress(text):
+            said.append(text)
+            yield ticks.append
+
+        def walk(tick):
+            def find(names, root):
+                tick((list(names), root))
+                return [self.brick]
+
+            return find
+
+        collect = FileCollect(self.host)
+        rows = collect.plan_answers(["lost"], self.answers, walk=walk, progress=progress)
+        self.assertTrue(self._same(rows[0]["source"], self.brick))
+        self.assertEqual(said, [f"Searching {self.answers['source_dir']}\u2026"])
+        self.assertEqual(ticks, [(["brick.png"], self.answers["source_dir"])])
+
+        collect.plan_answers(["wood"], {"dest_dir": self.dest}, progress=progress)
+        self.assertEqual(said[-1], "Searching the paths\u2026")
+
+    def test_the_answers_run_the_rows_as_they_were_shown(self):
+        collect = FileCollect(self.host, report=lambda *_a: None)
+        rows = collect.plan_answers(["wood", "lost"], self.answers)
+        self.assertTrue(collect.run_answers(rows, self.answers, dry_run=True))
+        self.assertFalse(os.path.exists(self.dest), "a preview wrote")
+
+        self.assertTrue(collect.run_answers(rows, dict(self.answers, mode="MOVE")))
+        self.assertFalse(os.path.exists(self.wood), "a move left its source")
+        self.assertEqual(self._read(self.host.paths["wood"]), b"wood")
+        self.assertEqual(self._read(self.host.paths["lost"]), b"brick")
+
+    def test_a_run_names_the_folder_searched_and_uses_the_hosts_copier(self):
+        said, copied = [], []
+
+        def copy(sources, dest_dir, mode, progress=None):
+            copied.append((list(sources), dest_dir, mode))
+            return ptk.FileDependencies.copy_files(sources, dest_dir, mode)
+
+        os.remove(self.brick)
+        collect = FileCollect(self.host, report=lambda *line: said.append(line))
+        rows = collect.plan_answers(["wood", "lost"], self.answers)
+        self.assertTrue(collect.run_answers(rows, self.answers, copy=copy))
+        self.assertEqual(len(copied), 1)
+        self.assertTrue(
+            any(self.answers["source_dir"] in message for message, *_ in said), said
+        )
 
 
 class TestFlatPlan(_CollectCase):

@@ -19,7 +19,7 @@ Inside a host, its own USD serves the USD features: never install `usd-core` the
 - `FFmpeg` (on PATH): audio conversion and compositing, video compression
 - `OpenCV`: video frame extraction, image curation, exposure equalizing, a few `ImgUtils` operations
 - `rembg`: background masks (`MaskGenerator`)
-- `PyMeshLab` (`[mesh]`): mesh measure, repair, remesh, decimation, bakes and deviation (`MeshOps`)
+- `PyMeshLab` (`[mesh]`): mesh measure, repair, remesh, decimation, bakes, deviation and laying one mesh in another's place (`MeshOps`)
 - `OpenCascade` (`[cad]`): STEP and IGES to per-part meshes and an assembled GLB (`CadImport`)
 - `usd-core` (`[usd]`): layered USD assets, LOD variant sets, glTF materials in USD, USD to GLB (`UsdLayers`, `UsdJoints`, `UsdObjects`, `UsdAsset`, `UsdMaterials`)
 - `xatlas`: UV island packing (`UvPack`)
@@ -64,13 +64,20 @@ fbx = ptk.MeshConvert.convert("stage.usdc", "fbx")    # USD to GLB to FBX: stage
 
 Each step is declared once (`MeshConvert.FORMATS`, `MeshConvert.STEPS`), and any pair they reach converts in one call: `MeshConvert.route("cad", "fbx")` plans it through GLB and `MeshConvert.convert` runs it, each step's arguments under its method's name. A file between two steps is scratch, so USD to FBX leaves no GLB beside its source; CAD's folder stays, with the FBX in it.
 
+An installed package can add conversions of its own: an entry point in the group `pythontk.file_conversions` names a function returning a `ptk.ConversionTable` (its formats, its steps, and each step's settings as data). `MeshConvert.conversions()` joins them to these, as one planner with the same `sources`, `targets`, `route` and `convert`; mayatk adds `.blend` to `.ma` that way, and blendertk `.ma` to `.blend`. `MeshConvert.convert` itself keeps to its own steps, whatever is installed.
+
+```python
+planner = ptk.MeshConvert.conversions()
+planner.convert("shot.blend", "ma", blend_to_ma={"rig": "bake"})  # with mayatk installed
+```
+
 `ptk.FbxMedia` edits a binary FBX's payload with no SDK (downsize its embedded textures, drop takes, embed or extract the files its records name), and `ptk.UsdzPackager` writes a spec-compliant `.usdz` with no USD library.
 
-`ptk.MaText` reads, changes and writes a Maya ASCII scene with no Maya, the scenes it references and what it changes in them included; `ptk.MaReading` tells it as another app needs it: nodes placed and keyed at any frame, materials, lights, rigs and shots, with a sentence for each thing only Maya can work out (a simulation, a plug-in's node). Give it a `.ma`: a `.mb` is Maya's alone to read.
+`ptk.MaText` reads, changes and writes a Maya ASCII scene with no Maya, the scenes it references and what it changes in them included; `ptk.MaReading` tells it as another app needs it: nodes placed and keyed at any frame, materials, lights, rigs and shots, with a sentence for each thing only Maya can work out (a simulation, a plug-in's node). A HumanIK character's skeleton is worked out from its controls and effectors where its solve is one measured in Maya (`ptk.MaHumanIk`), and stands as saved where it is not. Give it a `.ma`: a `.mb` is Maya's alone to read.
 
 ## LODs to a budget
 
-`MeshOps.lods` writes `<stem>_LOD0..n` beside any mesh file, each level a decimation of LOD0 measured against it. Give a ladder (`levels`, `ratio`), or `budgets`: the largest deviation from LOD0 each lower level may have, in the file's units. Each budget is met by measurement, since no simplifier's own error bound holds: the level's triangle count is searched on the measured peak until it is within 10% of the lightest that holds, and a level is kept only when it is more than 10% lighter than the one above (`MeshReduction.lightest`, the search a host's Reduce and its LOD levels share). A textured mesh keeps its UVs and texture through every level.
+`MeshOps.lods` writes `<stem>_LOD0..n` beside any mesh file, each level a decimation of LOD0 measured against it. Give a ladder (`levels`, `ratio`), or `budgets`: the largest deviation from LOD0 each lower level may have, in the file's units. Each budget is met by measurement, since no simplifier's own error bound holds: the level's triangle count is searched on the farthest of every vertex and 20,000 samples of either surface until it is within 10% of the lightest that holds, and a level is kept only when it is more than 10% lighter than the one above (`MeshReduction.lightest`, the search a host's Reduce and its LOD levels share). A textured mesh keeps its UVs and texture through every level.
 
 ```python
 levels = ptk.MeshOps.lods("statue.ply", budgets=[0.5, 2.0, 8.0])   # pythontk[mesh]
@@ -209,6 +216,7 @@ from pythontk import Polyline, ProgressionCurves
 
 ordered = Polyline.order_points(scattered_points, closed_path=True)
 smoothed = Polyline.smooth(ordered, window_size=3)
+clean = Polyline.fit(traced, smooth=1.5, closed=True).corners()   # x, y, radius: straight sides, round and sharp corners
 
 factor = ProgressionCurves.ease_in_out(0.5)      # also: bounce, elastic, weighted, ...
 ```
@@ -228,4 +236,5 @@ plugins = ptk.get_classes_from_path(
 ## Links
 
 - **[pythontk's front page](https://github.com/m3trik/pythontk#readme)**: what is in it, and the tools with guides of their own.
+- **[Scene conversion](https://github.com/m3trik/pythontk/blob/main/docs/reference/formats/scene_conversion.md)**: what each thing in a Maya scene becomes in Blender and back, with its known issues.
 - **[Contributing](https://github.com/m3trik/pythontk/blob/main/AGENTS.md)** and the **[changelog](https://github.com/m3trik/pythontk/blob/main/CHANGELOG.md)**.

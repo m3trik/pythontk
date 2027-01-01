@@ -1,7 +1,7 @@
 # !/usr/bin/python
 # coding=utf-8
-"""Tests for a lightmap bake's return (``ptk.LightmapReturn``): the document a
-bake run in another app sends home, written and read by one template.
+"""Tests for a lightmap bake's document (``ptk.LightmapReturn``): what a bake run in
+another app is asked and sends home, written and read by one template.
 
 The only I/O is real files in a temp dir.
 """
@@ -63,9 +63,27 @@ class TestTheTemplate(_Case):
         spec = ptk.LightmapReturn.SPEC
         self.assertEqual(spec.key, "lightmaps")
         self.assertEqual(spec.suffix, ".lightmaps.json")
-        self.assertEqual([s.name for s in spec.sections], ["lighting", "meshes", "objects", "probe"])
+        self.assertEqual([s.name for s in spec.sections], ["request", "lighting", "meshes", "objects", "probe"])
         self.assertEqual([s.name for s in spec.sections], list(ptk.LightmapReturn._specs()))
-        self.assertEqual((spec.version, spec.oldest), (4, 4))
+        self.assertEqual((spec.version, spec.oldest), (5, 5))
+
+    def test_a_request_rides_the_scene_it_is_sent_with(self):
+        """The asking app's request goes on the scene it sends, as the bake's own
+        document: the transfer's document of that scene holds nothing of it.
+        Added: 2026-12-18"""
+        scene = os.path.join(self._tmp.dir_path(), "room.ma")
+        text = ptk.MaText.new()
+        text.make("transform", "box")
+        text.write(scene)
+        ptk.HandoffManifest.build(scene={"fps": 24.0}).write(scene)
+        asked = {"exclude": ["|room|box"], "claims": {"room_LM.exr": ["|room|wall"]}}
+        written = ptk.Sidecar.build(ptk.LightmapReturn.SPEC, request=asked).write(scene)
+        self.assertEqual(written, scene)
+        read = ptk.Sidecar.read(scene, ptk.LightmapReturn.SPEC)
+        self.assertEqual(read["request"], asked)
+        self.assertEqual(ptk.LightmapReturn.problems(read), [])
+        said = ptk.HandoffManifest.read(scene)
+        self.assertEqual(sorted(k for k in said if k not in (said.VERSION_KEY, said.VERSIONS_KEY)), ["scene"])
 
     def test_a_return_written_is_read_whole(self):
         written = ptk.Sidecar.build(ptk.LightmapReturn.SPEC, **returned()).write(self.path)

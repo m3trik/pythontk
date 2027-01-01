@@ -22,7 +22,6 @@ Two halves, in one module because they share the fixtures:
 """
 
 import json
-import logging
 import math
 import os
 import struct
@@ -39,7 +38,7 @@ from pythontk import (
     MeshConvert,
     PreviewServer,
 )  # noqa: E402
-from conftest import browser_runtime_available, serve_cdn_from_cache  # noqa: E402
+from conftest import browser_runtime_available, live_browser, serve_cdn_from_cache  # noqa: E402
 
 ptk.TestSandbox.activate()
 
@@ -77,19 +76,25 @@ def _metres(rig, unit=UNIT):
 def _rig_record(name="arm", base="arm", parts=None):
     """A conformance rig as the DCC records it: joint names that are node
     names, and one grabbed part per joint (*parts*, by joint; the arm's
-    :data:`PARTS` by default, else ``<joint>_geo``)."""
+    :data:`PARTS` by default, else ``<joint>_geo``), each pointed at by an id that
+    reads as its name."""
     rig = _metres(ArticulationConformance.rigs()[base])
     rig["name"] = name
     if parts is None:
         parts = PARTS if base == "arm" else [f"{j['name']}_geo" for j in rig["joints"]]
     for joint in rig["joints"]:
-        joint["name"] = f"{name}_{joint['name']}_jnt"
-    rig["grab"] = [{"node": part, "joint": i} for i, part in enumerate(parts)]
+        joint["name"] = joint["name_id"] = f"{name}_{joint['name']}_jnt"
+    rig["grab"] = [{"node": part, "node_id": part, "joint": i} for i, part in enumerate(parts)]
     return rig
 
 
-def _payload(*rigs, version=2):
+def _payload(*rigs, version=ptk.SceneRecords.ARTICULATION.version):
     return {"version": version, "rigs": list(rigs)}
+
+
+def _id(held):
+    """A node's extras holding the id *held*."""
+    return {"extras": {ptk.SceneRecords.OBJECT_ID: held}}
 
 
 def _data_export_node(payload):
@@ -112,8 +117,8 @@ def _data_export_node(payload):
 def _arm_nodes(record, payload=None, extra_parts=(), rename=None):
     """glTF nodes: the scaled rig group, its joints nested at rest (each
     under its parent joint's node, the record's meters), a cube part under
-    each (its grabbed part), and the carrier. *rename* spells a joint's node
-    (a namespace an import keeps)."""
+    each (its grabbed part; *extra_parts* are copies of one, ``(name, joint)``), and
+    the carrier. *rename* spells a joint's node (what an import or a person calls it)."""
     rename = rename or (lambda name: name)
     nodes = [
         {
@@ -129,6 +134,7 @@ def _arm_nodes(record, payload=None, extra_parts=(), rename=None):
         nodes.append(
             {
                 "name": rename(joint["name"]),
+                **_id(joint["name"]),
                 "translation": list(joint["t"]),
                 "rotation": list(joint["q"]),
                 "children": [],
@@ -142,6 +148,7 @@ def _arm_nodes(record, payload=None, extra_parts=(), rename=None):
         nodes.append(
             {
                 "name": entry["node"],
+                **_id(entry["node"]),
                 "mesh": index,
                 "translation": [0.02, 0.0, 0.0],
                 "scale": [0.03, 0.012, 0.012],
@@ -150,7 +157,7 @@ def _arm_nodes(record, payload=None, extra_parts=(), rename=None):
         nodes[joint_nodes[entry["joint"]]]["children"].append(index)
     for name, joint in extra_parts:
         index = len(nodes)
-        nodes.append({"name": name, "mesh": index, "scale": [0.01] * 3})
+        nodes.append({"name": name, **_id(name), "mesh": index, "scale": [0.01] * 3})
         nodes[joint_nodes[joint]]["children"].append(index)
     nodes.append(_data_export_node(payload or _payload(record)))
     return nodes
@@ -171,7 +178,7 @@ def _flat_nodes(record):
     ]
     for joint in record["joints"]:
         index = len(nodes)
-        nodes.append({"name": joint["name"], "children": [index + 1]})
+        nodes.append({"name": joint["name"], **_id(joint["name"]), "children": [index + 1]})
         nodes[0]["children"].append(index)
         nodes.append(
             {
@@ -334,8 +341,8 @@ class TestApplyGlbArticulation(unittest.TestCase):
     def test_the_glb_carries_the_record_as_it_stands(self):
         """One layout, two containers (articulation v2, 2026-11-08): the GLB
         carries the FBX's record itself in its root extras -- its version,
-        its joints by name, no node index anywhere -- and a reader resolves
-        it in its own scene."""
+        its joints by id, no node index anywhere -- and a reader finds each
+        among its own nodes."""
         record = _rig_record()
         path = self._glb(_arm_nodes(record))
         carried = MeshConvert.apply_glb_articulation(path)
@@ -362,8 +369,8 @@ class TestApplyGlbArticulation(unittest.TestCase):
         self.assertEqual(carried["version"], ptk.SceneRecords.ARTICULATION.version)
 
     def test_a_grabbed_part_resolves_under_its_own_joint_when_the_name_repeats(self):
-        """A production assembly repeats part names: the joint says which one
-        is meant -- the part of that name under its joint's node."""
+        """A part copied under another joint carries the same id: the joint says
+        which one is meant -- the one beside its own node."""
         record = _rig_record()
         nodes = _arm_nodes(record, extra_parts=[("head_geo", 0)])  # a namesake under joint 0
         path = self._glb(nodes)
@@ -371,32 +378,9 @@ class TestApplyGlbArticulation(unittest.TestCase):
         self.assertEqual(_findings(path), [])
         with MeshConvert.open_glb(str(path)) as edit:
             joint = next(i for i, n in enumerate(nodes) if n.get("name") == "arm_head_jnt")
-            index = {id(n): i for i, n in enumerate(edit.gltf["nodes"])}
-            ((_e, found, status, _l),) = MeshConvert._media.resolved(
-                edit.gltf, [{"name": "head_geo"}], meshes=False, under=joint
-            )
-            self.assertEqual(status, "exact")
-            self.assertEqual([index[id(n)] for n in found], [10])  # the head joint's own
-            ((_e, both, tied, _l),) = MeshConvert._media.resolved(
-                edit.gltf, [{"name": "head_geo"}], meshes=False
-            )
-            self.assertEqual((both, tied), (None, "ambiguous"), "over the whole file: a tie")
-
-    def test_an_ambiguous_joint_is_carried_and_said_and_its_rig_not_posed(self):
-        """A joint two nodes answer: no reader poses its rig (a guess would
-        turn one part for another), the build says so -- and the record
-        rides as it stands, as every record does."""
-        record = _rig_record()
-        nodes = _arm_nodes(record)
-        nodes.insert(len(nodes) - 1, {"name": record["joints"][2]["name"]})
-        path = self._glb(nodes)
-        with self.assertLogs(MESH_CONVERT_LOGGER, level="WARNING") as logs:
-            carried = MeshConvert.apply_glb_articulation(path)
-        self.assertEqual(carried, _payload(record))
-        said = "\n".join(logs.output)
-        self.assertIn("ambiguous", said)
-        self.assertIn(record["joints"][2]["name"], said)
-        self.assertIn("not posed", said)
+            ids = MeshConvert._media.record_ids(edit.gltf)
+            self.assertEqual(ids.find("head_geo", joint), [10])  # the head joint's own
+            self.assertEqual(ids.find("head_geo"), [10, 11], "over the whole file: both")
 
     def test_a_rig_whose_roots_hang_under_different_nodes_is_posed(self):
         """Retired refusal (2026-11-08): a rig poses each part from its joint
@@ -416,21 +400,21 @@ class TestApplyGlbArticulation(unittest.TestCase):
         self.assertEqual(_findings(path), [])
 
     def test_a_rig_not_in_the_file_is_carried_and_passed_over(self):
-        """A scene-wide record carries a rig the export left out: the record
-        rides whole, and the rig is out of scope -- said once, at info."""
+        """A record that points at a rig the file does not hold rides whole, and
+        the rig is said once, with the cure."""
         record = _rig_record()
         other = _rig_record("other")
         path = self._glb(_arm_nodes(record, payload=_payload(record, other)))
-        with self.assertLogs(MESH_CONVERT_LOGGER, level="INFO") as logs:
+        with self.assertLogs(MESH_CONVERT_LOGGER, level="WARNING"):
             carried = MeshConvert.apply_glb_articulation(path)
         self.assertEqual([r["name"] for r in carried["rigs"]], ["arm", "other"])
-        self.assertIn("1 rig(s) the record covers are not in this file", "\n".join(logs.output))
-        self.assertEqual(_said(_findings(path), logging.WARNING), "")
+        unmet = ptk.SceneRecords.unmet(ptk.SceneRecords.ARTICULATION, [other["joints"][0]["name"]])
+        self.assertEqual(_said(_findings(path)), unmet + ".")
 
     def test_a_rig_only_partly_in_the_file_is_said_and_not_posed(self):
         record = _rig_record()
         nodes = _arm_nodes(record)
-        nodes[3]["name"] = "renamed"  # the collar joint's node
+        del nodes[3]["extras"]  # the collar joint's node: another of its name
         path = self._glb(nodes)
         with self.assertLogs(MESH_CONVERT_LOGGER, level="WARNING") as logs:
             MeshConvert.apply_glb_articulation(path)
@@ -504,7 +488,7 @@ class TestApplyGlbArticulation(unittest.TestCase):
         with self.assertLogs(MESH_CONVERT_LOGGER, level="WARNING") as logs:
             carried = MeshConvert.apply_glb_articulation(path)
         said = "\n".join(logs.output)
-        self.assertIn("grab part 'ghost_geo' is not found under joint 'arm_elbow_jnt'", said)
+        self.assertIn("grab part 'ghost_geo' is not in this file beside joint 'arm_elbow_jnt'", said)
         self.assertEqual(
             [g["node"] for g in carried["rigs"][0]["grab"]], PARTS + ["ghost_geo"]
         )
@@ -514,7 +498,7 @@ class TestApplyGlbArticulation(unittest.TestCase):
         parents alone, each grabbed part its joint's own node -- found under
         that node, itself included."""
         record = _rig_record("flat", base="flat", parts=[])
-        record["grab"] = [{"node": j["name"], "joint": i} for i, j in enumerate(record["joints"])]
+        record["grab"] = [{"node": j["name"], "node_id": j["name"], "joint": i} for i, j in enumerate(record["joints"])]
         path = _write_glb(self.temp.path(extension=".glb"), _flat_nodes(record))
         MeshConvert.apply_glb_articulation(path)
         self.assertEqual(_findings(path), [])
@@ -526,7 +510,7 @@ class TestApplyGlbArticulation(unittest.TestCase):
         nodes = _arm_nodes(record)
         a, b = len(nodes), len(nodes) + 1
         nodes += [
-            {"name": "head_geo", "children": [b]},
+            {"name": "head_geo", **_id("head_geo"), "children": [b]},
             {"name": "loop", "children": [a]},
         ]
         path = self._glb(nodes)
@@ -563,21 +547,22 @@ class TestApplyGlbArticulation(unittest.TestCase):
         self.assertFalse(hasattr(MeshConvert, "_renumber_block_nodes"))
 
     def test_verify_glb_notes_what_a_reader_cannot_pose(self):
-        """A recipient's check says what the rigs' readers refuse -- an
-        ambiguous joint, a rig not wholly in the file, a part not grabbable --
+        """A recipient's check says what the rigs' readers refuse -- a rig
+        not in the file, or not wholly, a part not grabbable --
         as notes under the record's address: the file is readable, those
         rigs or parts inert. Added: 2026-11-08"""
         record = _rig_record()
         written = json.loads(json.dumps(record))
         written["grab"].append({"node": "ghost_geo", "joint": 1})
-        tied = _rig_record("tied")
-        nodes = _arm_nodes(record, payload=_payload(written, tied, _rig_record("gone")))
-        tied_nodes = _arm_nodes(tied)[:-1]
+        part = _rig_record("part")
+        nodes = _arm_nodes(record, payload=_payload(written, part, _rig_record("gone")))
+        part_nodes = _arm_nodes(part)[:-1]
+        del part_nodes[2]["extras"]
         shift = len(nodes) - 1
-        for node in tied_nodes:
+        for node in part_nodes:
             if "children" in node:
                 node["children"] = [i + shift for i in node["children"]]
-        nodes[-1:-1] = tied_nodes + [{"name": tied["joints"][0]["name"]}]
+        nodes[-1:-1] = part_nodes
         path = self._glb(nodes)
         MeshConvert.apply_glb_articulation(path)
         with MeshConvert.open_glb(path) as edit:
@@ -589,9 +574,9 @@ class TestApplyGlbArticulation(unittest.TestCase):
         notes = [n for n in report["notes"] if n.startswith(where)]
         said = "\n".join(notes)
         self.assertEqual(len(notes), 3, report["notes"])
-        self.assertIn("rig 'tied': joint 'tied_base_jnt' names several nodes", said)
-        self.assertIn("rig 'arm': grab part 'ghost_geo' is not found", said)
-        self.assertIn("1 rig(s) the record covers are not in this file", said)
+        self.assertIn("rig 'part': joints not in this file (part_elbow_jnt)", said)
+        self.assertIn("rig 'arm': grab part 'ghost_geo' is not in this file", said)
+        self.assertIn("record names gone_base_jnt, which no object of the delivery carries the id of", said)
         self.assertFalse(
             [p for p in report["problems"] if p.startswith(where)], report["problems"]
         )
@@ -1043,7 +1028,6 @@ class TestArticulatedRigLive(unittest.TestCase):
         probe; *gestures*, if given, is called with the Playwright page once
         the probe is ready, and its return joins the report. *session*: that
         the script builds one."""
-        from playwright.sync_api import sync_playwright
 
         probe = self.temp.path(extension=".js")
         with open(probe, "w", encoding="utf-8") as fh:
@@ -1054,12 +1038,7 @@ class TestArticulatedRigLive(unittest.TestCase):
         server.add_script("probe", probe)
         console = []
         try:
-            with sync_playwright() as p:
-                browser = p.chromium.launch(
-                    channel="msedge",
-                    headless=True,
-                    args=["--enable-unsafe-swiftshader"],
-                )
+            with live_browser() as browser:
                 page = browser.new_page(viewport={"width": 1100, "height": 800})
                 serve_cdn_from_cache(page)
                 page.on(
@@ -1083,7 +1062,6 @@ class TestArticulatedRigLive(unittest.TestCase):
                 if gestures:
                     self._server = server
                     found["gestures"] = gestures(page)
-                browser.close()
         finally:
             server.stop()
         found["console"] = console
@@ -1288,50 +1266,21 @@ class TestArticulatedRigLive(unittest.TestCase):
         self.assertTrue(found["handedBack"])
         self.assertTrue(found["clipMovesAgain"])
 
-    def test_joints_bind_by_name_through_a_namespace(self):
-        """A joint is bound by its name, not an index: a node an import kept
-        a namespace on (``NS:arm_base_jnt``) answers the record's
-        ``arm_base_jnt`` by the name after its last ':'. Added: 2026-11-08"""
-        glb = self._built(_arm_nodes(self.record, rename=lambda name: f"NS:{name}"))
+    def test_joints_bind_by_id_whatever_they_are_called(self):
+        """A joint is bound by the id its node carries: a node renamed since,
+        and another given its name, change nothing. Added: 2026-12-29"""
+        nodes = _arm_nodes(self.record, rename=lambda name: f"NS:{name}_old")
+        nodes.insert(len(nodes) - 1, {"name": self.record["joints"][2]["name"]})
+        glb = self._built(nodes)
         found = self._load(BUILT_JS, glb=glb)
         (rig,) = found["rigs"]
         self.assertEqual(rig["name"], "arm")
         self.assertEqual(len(rig["joints"]), len(self.record["joints"]))
         self.assertEqual(rig["grab"], PARTS)
 
-    def test_every_rigs_joints_bind_as_one_assignment(self):
-        """Every rig's joints are ONE assignment over the file's nodes: a
-        second rig naming ``B:arm_base_jnt`` and the rest, none of them in the
-        file, never takes by its leaf the nodes the first rig's exact names
-        took -- two rigs never bind one node, and the second is a rig not in
-        this file. Pinned 2026-11-08 (each rig its own assignment bound both
-        rigs to the one arm). Added: 2026-11-08"""
-        second = _rig_record("copy")
-        for a, b in zip(second["joints"], self.record["joints"]):
-            a["name"] = f"B:{b['name']}"
-        glb = self._built(
-            _arm_nodes(self.record, payload=_payload(self.record, second))
-        )
-        found = self._load(BUILT_JS, glb=glb)
-        self.assertEqual([r["name"] for r in found["rigs"]], ["arm"], self._warned(found))
-        self.assertEqual(
-            found["rigs"][0]["joints"], [j["name"] for j in self.record["joints"]]
-        )
-        self.assertIn(
-            "1 rig(s) the record covers are not in this file", self._warned(found)
-        )
-
-    def test_an_ambiguous_joint_leaves_its_rig_unposed_and_said(self):
-        nodes = _arm_nodes(self.record)
-        nodes.insert(len(nodes) - 1, {"name": self.record["joints"][2]["name"]})
-        found = self._load(BUILT_JS, glb=self._built(nodes), session=False)
-        warned = self._warned(found)
-        self.assertIn("arm_collar_jnt names several nodes", warned)
-        self.assertIn("ambiguous, the rig is not posed", warned)
-
     def test_a_rig_only_partly_in_the_file_is_said_and_not_posed(self):
         nodes = _arm_nodes(self.record)
-        nodes[3]["name"] = "renamed"  # the collar joint's node
+        del nodes[3]["extras"]  # the collar joint's node: another of its name
         found = self._load(BUILT_JS, glb=self._built(nodes), session=False)
         self.assertIn("arm: joints not in the scene: arm_collar_jnt", self._warned(found))
 
@@ -1359,11 +1308,24 @@ class TestArticulatedRigLive(unittest.TestCase):
         glb = self._built(_arm_nodes(self.record, payload=_payload(self.record, other)))
         found = self._load(BUILT_JS, glb=glb)
         self.assertEqual([r["name"] for r in found["rigs"]], ["arm"])
-        self.assertIn("1 rig(s) the record covers are not in this file", self._warned(found))
+        self.assertIn(ptk.SceneRecords.unmet(ptk.SceneRecords.ARTICULATION, [other["joints"][0]["name"]]), self._warned(found))
+
+    def test_a_rig_the_file_holds_twice_is_two(self):
+        """Its first joint's id on two nodes, a rig copied since: each is posed
+        and grabbed by its own joints and parts. Added: 2026-12-29"""
+        nodes = _arm_nodes(self.record)[:-1]
+        shift = len(nodes)
+        for node in _arm_nodes(self.record):
+            if "children" in node:
+                node["children"] = [i + shift for i in node["children"]]
+            nodes.append(node)
+        found = self._load(BUILT_JS, glb=self._built(nodes))
+        self.assertEqual([r["name"] for r in found["rigs"]], ["arm", "arm"], self._warned(found))
+        self.assertEqual([r["grab"] for r in found["rigs"]], [PARTS, PARTS])
 
     def test_a_grabbed_part_binds_under_its_own_joint(self):
-        """A part name the assembly repeats binds the one under its joint's
-        node; one found under no joint's node is said and left ungrabbable."""
+        """A part copied under another joint binds the one beside its joint's
+        node; one no node is, is said and left ungrabbable."""
         record = json.loads(json.dumps(self.record))
         record["grab"].append({"node": "ghost_geo", "joint": 1})
         nodes = _arm_nodes(self.record, payload=_payload(record), extra_parts=[("head_geo", 0)])
@@ -1372,7 +1334,7 @@ class TestArticulatedRigLive(unittest.TestCase):
         self.assertEqual(
             found["grabParents"], [j["name"] for j in self.record["joints"]]
         )
-        self.assertIn("grab part ghost_geo is not found under joint arm_elbow_jnt", self._warned(found))
+        self.assertIn(ptk.SceneRecords.unmet(ptk.SceneRecords.ARTICULATION, ["ghost_geo"]), self._warned(found))
 
     def test_a_rig_whose_roots_hang_under_different_nodes_poses_each_in_its_space(self):
         """Each root's chain is posed and solved in the space its own root
@@ -1513,7 +1475,10 @@ class TestArticulatedRigLive(unittest.TestCase):
         joint chain puts it, not its scene parent; its parts (each its
         joint's own node) are grabbed and land. Added: 2026-11-08"""
         record = _rig_record("flat", base="flat", parts=[])
-        record["grab"] = [{"node": j["name"], "joint": i} for i, j in enumerate(record["joints"])]
+        record["grab"] = [
+            {"node": j["name"], "node_id": j["name_id"], "joint": i}
+            for i, j in enumerate(record["joints"])
+        ]
         glb = self._built(_flat_nodes(record))
         values = self._values(record, 9)
         found = self._load(CHAIN_JS.replace("__VALUES__", json.dumps(values)), glb=glb)

@@ -10,7 +10,6 @@ decided here, once.
 
 import contextlib
 import json
-import logging
 import math
 import os
 import pathlib
@@ -392,6 +391,58 @@ class TestRegisteredHooks(SceneRecordsCase):
         with mock.patch.object(SR, "registered_hooks", return_value={}):
             self.assertIsNone(SR.hook_row(None, "maya", "take_stash"))
 
+    def test_the_files_of_the_records_are_looked_for_where_each_is_read(self):
+        """The images a shadow plane shows are weighed with the lightmaps, so
+        the folder a rig's own lie in leads one that holds others of their
+        names. Added: 2026-12-25"""
+        from pythontk.file_utils.file_dependencies import FileDependencies
+
+        with tempfile.TemporaryDirectory() as tmp:
+            first, here = (os.path.join(tmp, name) for name in ("first", "here"))
+            for folder in (first, here):
+                os.makedirs(folder)
+                with open(os.path.join(folder, "Box_shadow.png"), "w"):
+                    pass
+            asked = []
+
+            def lightmaps(objects, also=()):
+                asked.append(objects)
+                return FileDependencies.search_dirs(also, then=[here])
+
+            hooks = {"shadow_planes": lambda objects: ["plane"], "dependency_dirs": lightmaps}
+            images = {"plane": os.path.join(first, "Box_shadow.png")}
+
+            def dirs(objects=None):
+                return SR.dependency_dirs(
+                    hooks.get,
+                    objects,
+                    images_of=lambda plane: [images[plane]],
+                    texture_dirs=lambda: [here],
+                )
+
+            self.assertEqual(dirs(iter(["root"])), [first, here])
+            self.assertEqual(dirs([]), [first, here])
+            self.assertEqual(asked, [["root"], None])
+            # The copy a write ships: beside it lies nothing the rig names.
+            staged = os.path.join(tmp, "staged", "Box_shadow.png")
+            images, twin = {"plane": staged}, os.path.join(here, "Box_shadow.png")
+            hooks["shadow_planes"] = lambda objects: list(images)
+            with FileDependencies.standing_in({staged: os.path.join(first, "Box_shadow.png")}):
+                self.assertEqual(dirs(), [first, here])
+                # Two files of one name are told apart by the name one is staged under,
+                # so no order of the folders is asked to do it.
+                images = {"plane": os.path.join(tmp, "staged", "first_Box_shadow.png"), "other": twin}
+                with FileDependencies.standing_in({images["plane"]: os.path.join(first, "Box_shadow.png")}):
+                    with self.assertNoLogs(level="WARNING"):
+                        self.assertEqual(dirs(), [here, first])
+            images = {"plane": os.path.join(first, "Box_shadow.png")}
+            del hooks["dependency_dirs"]
+            with self.assertLogs(level="WARNING"):
+                self.assertEqual(dirs(), [first, here])
+            del hooks["shadow_planes"]
+            with self.assertLogs(level="WARNING"):
+                self.assertEqual(dirs(), [here])
+
     def test_a_stager_slot_without_a_method_is_skipped(self):
         hooks = {
             "half.prepare": ("tentacle.fx", "Fx", None),  # module:Class, no method
@@ -677,7 +728,7 @@ class TestContracts(SceneRecordsCase):
     def test_a_glb_carries_the_articulation_record_itself_and_a_v1_is_refused(self):
         """Articulation v2 (2026-11-08): one layout, two containers -- a GLB
         carries the record as it stands, in glTF's frame (meters), its
-        joints and grabbed parts bound by name; the index-bound block
+        joints and grabbed parts bound by their ids; the index-bound block
         retired. A v1 record or block is no current record: a reader refuses
         it, and its version's help names the fix, a re-export."""
         spec = SR.ARTICULATION
@@ -685,7 +736,7 @@ class TestContracts(SceneRecordsCase):
         # Its lengths are in the frame; its degrees are not (2026-12-05):
         # ``test_a_record_outside_the_frame_says_what_departs``.
         self.assertFalse(spec.in_frame)
-        self.assertEqual(spec.version, 2)
+        self.assertEqual(spec.version, 3)
         self.assertEqual(SR.shape(spec).__name__, "ArticulationRecord")
         self.assertIn("anchor", spec.assembly)
         self.assertIn("meters", spec.assembly)
@@ -696,7 +747,7 @@ class TestContracts(SceneRecordsCase):
             with self.subTest(old=sorted(old["rigs"][0])):
                 self.assertFalse(spec.is_current(old))
                 (problem,) = SR.problems(spec, old)
-                self.assertIn("v1 is not the v2", problem)
+                self.assertIn("v1 is not the v3", problem)
                 self.assertIsNone(SR.glb_block({"extras": {spec.key: old}}, spec))
         (version,) = [f for f in SR.shape(spec).describe() if f.name == "version"]
         self.assertIn("version 1 record", version.help)
@@ -710,7 +761,7 @@ class TestContracts(SceneRecordsCase):
         The files it names ride the media transport (``GLB_MEDIA``)."""
         spec = SR.LIGHTMAPS
         self.assertTrue(spec.glb_verbatim)
-        self.assertEqual(spec.version, 4)
+        self.assertEqual(spec.version, 5)
         self.assertEqual(SR.shape(spec).__name__, "LightmapRecord")
         self.assertNotIn("uvIndex", spec.description)
 
@@ -723,7 +774,7 @@ class TestContracts(SceneRecordsCase):
         version's help names the fix, a re-export."""
         spec = SR.SHADOWS
         self.assertTrue(spec.glb_verbatim)
-        self.assertEqual(spec.version, 4)
+        self.assertEqual(spec.version, 5)
         self.assertEqual(SR.shape(spec).__name__, "ShadowRecord")
         self.assertIn("shadows record names", SR.GLB_MEDIA.text)
         v2_record = {"version": 2, "unit_scale": 0.01, "planes": [{"type": "projected"}]}
@@ -732,7 +783,7 @@ class TestContracts(SceneRecordsCase):
             with self.subTest(old=sorted(old["planes"][0])):
                 self.assertFalse(spec.is_current(old))
                 (problem,) = SR.problems(spec, old)
-                self.assertIn("v2 is not the v4", problem)
+                self.assertIn("v2 is not the v5", problem)
                 self.assertIsNone(SR.glb_block({"extras": {spec.key: old}}, spec))
         (version,) = [f for f in SR.shape(spec).describe() if f.name == "version"]
         self.assertIn("version 3 record", version.help)
@@ -1120,11 +1171,10 @@ class TestContracts(SceneRecordsCase):
             SR.accepted(spec, {"version": 5})[1],
             f"{said} is version 5 {only}update pythontk to read it",
         )
-        for declared in (SR.LIGHTMAPS, SR.SHADOWS):
+        # The records that point at objects moved together, to the ids (2026-12-29).
+        for declared in (SR.LIGHTMAPS, SR.SHADOWS, SR.LODS, SR.ARTICULATION, SR.VISIBILITY):
             with self.subTest(record=declared.key):
-                self.assertEqual(declared.since, "pythontk 0.29.0")
-        # Version 3 refuses 2 and 1 (2026-12-09: it named no release to export with).
-        self.assertEqual(SR.VISIBILITY.since, "pythontk 0.31.0")
+                self.assertEqual(declared.since, "pythontk 0.33.0")
         self.assertEqual(SR.AUDIO.since, "", "a record that declares none says none")
 
     def test_a_whole_number_written_as_a_float_is_that_number(self):
@@ -1150,12 +1200,12 @@ class TestContracts(SceneRecordsCase):
             f"the delivery's {spec.key} record is version {float(v + 1)} and this reads "
             f"version {v} only: nothing of it is read; update pythontk to read it",
         )
-        lods = SR.LODS
-        self.assertEqual(lods.version, 1, "a version a boolean equals in Python")
+        first = RecordSpec("probe_test", Scope.DELIVERABLE, 1, owner="Test", description="x")
         self.assertEqual(
-            SR.accepted(lods, {"version": True, "groups": []}, shape=False)[1],
-            f"the delivery's {lods.key} record is version true and this reads "
+            SR.accepted(first, {"version": True}, shape=False)[1],
+            "the delivery's probe_test record is version true and this reads "
             "version 1 only: nothing of it is read; export the delivery again",
+            "a version a boolean equals in Python",
         )
 
     def test_json_null_is_no_record(self):
@@ -1500,22 +1550,23 @@ class TestMigrate(SceneRecordsCase):
         self.assertEqual(SR.LIGHTMAPS.load(DictStore)["objects"], ["current"])
         self.assertIsNone(DictStore.read(Scope.DELIVERABLE, "lightmap_metadata"))
 
-    def test_an_export_commit_migrates_first(self):
-        """The writes and the note see current keys alone: a scene written
+    def test_a_tools_publish_migrates_first_and_a_write_reads_the_old_key(self):
+        """The records and the note see current keys alone: a scene written
         before the rename ships no record twice, nor a note naming a key no
-        reader reads."""
-        self._stored(
-            Scope.DELIVERABLE, "visibility_tracks", {"version": 1, "tracks": [1]}
-        )
-        ExportSnapshot.assemble({SR.SHOTS: _shots}).commit(DictStore)
-        self.assertIsNone(DictStore.read(Scope.DELIVERABLE, "visibility_tracks"))
-        self.assertEqual(SR.VISIBILITY.load(DictStore)["tracks"], [1])
+        reader reads. A write changes no store, so it reads the old key as it is."""
+        old = {"version": SR.LIGHTMAPS.version, "objects": [{"name": "wall"}]}
+        self._stored(Scope.DELIVERABLE, "lightmap_metadata", old)
+        written = ExportSnapshot.assemble({SR.SHOTS: _shots}).compose(DictStore)
+        self.assertEqual(sorted(written), ["animation", "handoff", "lightmaps", "rendering"])
+        self.assertIsNotNone(DictStore.read(Scope.DELIVERABLE, "lightmap_metadata"), "only read")
+        ExportSnapshot.publish(DictStore, {SR.SHOTS: _shots(None)})
+        self.assertIsNone(DictStore.read(Scope.DELIVERABLE, "lightmap_metadata"))
+        self.assertEqual(SR.LIGHTMAPS.load(DictStore), old)
         self.assertEqual(
-            _records(SR.HANDOFF.load(DictStore)),
-            ["animation", "render_effects", "rendering"],
+            _records(SR.HANDOFF.load(DictStore)), ["animation", "lightmaps", "rendering"]
         )
 
-    def test_a_failed_migration_costs_the_export_nothing(self):
+    def test_a_failed_migration_costs_the_publish_nothing(self):
         class Unmigratable(DictStore):
             @classmethod
             def migrate(cls):
@@ -1524,167 +1575,8 @@ class TestMigrate(SceneRecordsCase):
         with self.assertLogs(
             "pythontk.core_utils.engines.scene_export", level="WARNING"
         ):
-            ExportSnapshot.assemble({SR.SHOTS: _shots}).commit(Unmigratable)
+            ExportSnapshot.publish(Unmigratable, {SR.SHOTS: _shots(None)})
         self.assertTrue(SR.SHOTS.is_present(DictStore))
-
-
-class _LeftoverStore(DictStore):
-    """A scene holding carriers an import left beside its own: plain
-    ``{key: value}`` dicts by name, each removal recorded."""
-
-    leftovers: Dict[str, Any] = {}
-    deleted: list = []
-
-    @classmethod
-    def reset(cls):
-        cls.data = {}
-        cls.leftovers = {}
-        cls.deleted = []
-
-    @classmethod
-    def _leftover_carriers(cls):
-        return dict(cls.leftovers)
-
-    @classmethod
-    def _carrier_values(cls, carrier):
-        return dict(carrier)
-
-    @classmethod
-    def _delete_carrier(cls, carrier):
-        cls.deleted.append(carrier)
-
-
-class TestLeftoverCarriers(unittest.TestCase):
-    """``SceneStoreBase.migrate`` settles a carrier an import left beside the
-    scene's own -- a plain import never merges it, so nothing reads or
-    refreshes it again, and only the written file still carries it.
-
-    REGRESSION (2026-10-28): a production assembly imported a module whose
-    ``data_export`` landed as ``data_export1`` holding a pre-rename
-    ``lightmap_metadata`` and a version-1 handoff; every export since shipped
-    both, and the deliverable verifier failed the file on them. Added:
-    2026-10-28"""
-
-    def setUp(self):
-        _LeftoverStore.reset()
-
-    @staticmethod
-    def _carrier(**records):
-        return {key: json.dumps(payload) for key, payload in records.items()}
-
-    def test_one_holding_only_records_the_scene_derives_is_removed(self):
-        stale = self._carrier(
-            lightmap_metadata={"version": 1, "objects": [{"name": "A"}]},
-            handoff={"version": 1, "reads": {}},
-        )
-        _LeftoverStore.leftovers = {
-            "data_export1": (Scope.DELIVERABLE, stale)
-        }
-        SR.LIGHTMAPS.save(_LeftoverStore, {"objects": ["current"]})
-        with self.assertLogs(
-            "pythontk.core_utils.engines.scene_export", level="INFO"
-        ) as logs:
-            _LeftoverStore.migrate()
-        self.assertEqual(_LeftoverStore.deleted, [stale])
-        self.assertTrue(any("data_export1" in line for line in logs.output), logs)
-        self.assertEqual(
-            SR.LIGHTMAPS.load(_LeftoverStore)["objects"],
-            ["current"],
-            "the scene's own records are untouched",
-        )
-
-    def test_one_holding_a_current_record_the_scenes_own_lacks_stays(self):
-        """A reader takes a module carrier's record where the scene's own has
-        none: removed, a raw-imported module's lightmaps would leave the
-        deliverable unlit, though a merge re-derives them. The bridge test
-        that shipped such a carrier failed on the first rule (2026-10-28)."""
-        current = self._carrier(lightmaps={"version": SR.LIGHTMAPS.version, "objects": []})
-        _LeftoverStore.leftovers = {"MOD:data_export": (Scope.DELIVERABLE, current)}
-        with self.assertLogs(
-            "pythontk.core_utils.engines.scene_export", level="WARNING"
-        ) as logs:
-            _LeftoverStore.migrate()
-        self.assertEqual(_LeftoverStore.deleted, [])
-        self.assertIn(SR.LIGHTMAPS.owner, "".join(logs.output))
-
-    def test_a_current_record_the_scenes_own_shadows_is_none_read(self):
-        current = self._carrier(lightmaps={"version": SR.LIGHTMAPS.version, "objects": []})
-        _LeftoverStore.leftovers = {"data_export1": (Scope.DELIVERABLE, current)}
-        SR.LIGHTMAPS.save(_LeftoverStore, {"objects": ["own"]})
-        _LeftoverStore.migrate()
-        self.assertEqual(_LeftoverStore.deleted, [current])
-
-    def test_a_record_every_write_restates_is_none_read(self):
-        """A transient record rides each write alone: the scene's own holds it
-        cleared, and the next write states its own. A Maya scene's carrier
-        came home from Blender beside the scene's own holding Blender's last
-        materials, and stayed (2026-12-15)."""
-        written = self._carrier(
-            materials={"version": SR.MATERIALS.version, "asset": {"version": "2.0"}, "materials": []}
-        )
-        self.assertEqual(SR.problems(SR.MATERIALS, json.loads(written["materials"])), [])
-        _LeftoverStore.leftovers = {"data_export1": (Scope.DELIVERABLE, written)}
-        _LeftoverStore.migrate()
-        self.assertEqual(_LeftoverStore.deleted, [written])
-
-    def test_one_holding_what_a_merge_keeps_stays_and_is_named(self):
-        """Shots, a file map, a channel no record declares: what a merge
-        would bring in is the user's call (``merge_carriers`` /
-        ``discard_carriers``), never removed on its own."""
-        kept = self._carrier(audio_file_map={"2": "b.wav"})
-        _LeftoverStore.leftovers = {"data_internal1": (Scope.PRIVATE, kept)}
-        with self.assertLogs(
-            "pythontk.core_utils.engines.scene_export", level="WARNING"
-        ) as logs:
-            _LeftoverStore.migrate()
-        self.assertEqual(_LeftoverStore.deleted, [])
-        (line,) = [line for line in logs.output if "data_internal1" in line]
-        self.assertIn("merge", line)
-
-    def test_one_holding_a_value_beside_its_records_stays(self):
-        """A keyed weight drives the deliverable's animation: no record
-        restates it, so the carrier is not the scene's to drop."""
-        weighted = {**self._carrier(handoff={"version": 1}), "emissive_glow": 0.5}
-        _LeftoverStore.leftovers = {"data_export1": (Scope.DELIVERABLE, weighted)}
-        with self.assertLogs(
-            "pythontk.core_utils.engines.scene_export", level="WARNING"
-        ):
-            _LeftoverStore.migrate()
-        self.assertEqual(_LeftoverStore.deleted, [])
-
-    def test_a_removal_the_host_refuses_costs_the_migration_nothing(self):
-        class Locked(_LeftoverStore):
-            @classmethod
-            def _delete_carrier(cls, carrier):
-                raise RuntimeError("locked")
-
-        Locked.leftovers = {
-            "data_export1": (Scope.DELIVERABLE, self._carrier(handoff={"version": 1}))
-        }
-        Locked.data = {Scope.DELIVERABLE: {"fbx_takes": "[]"}}
-        with self.assertLogs(
-            "pythontk.core_utils.engines.scene_export", level="WARNING"
-        ):
-            self.assertEqual(Locked.migrate(), ["fbx_takes"])
-
-    def test_a_host_that_cannot_list_its_copies_still_moves_the_keys(self):
-        class Unlistable(_LeftoverStore):
-            @classmethod
-            def _leftover_carriers(cls):
-                raise RuntimeError("no scene")
-
-        Unlistable.data = {Scope.DELIVERABLE: {"fbx_takes": "[]"}}
-        with self.assertLogs(
-            "pythontk.core_utils.engines.scene_export", level="WARNING"
-        ):
-            self.assertEqual(Unlistable.migrate(), ["fbx_takes"])
-
-    def test_a_store_with_no_copies_has_nothing_to_settle(self):
-        self.assertEqual(DictStore._leftover_carriers(), {})
-        self.assertEqual(DictStore.migrate(), [])
-
-
-# -- the handoff --------------------------------------------------------------------
 
 
 def _records(note):
@@ -1847,54 +1739,18 @@ class TestTransientRecords(SceneRecordsCase):
                 "x", Scope.DELIVERABLE, 1, owner="T", description="d", transient=True
             )
 
-    def test_the_write_carries_it_and_the_restore_clears_it(self):
-        snap = ExportSnapshot.assemble(
-            {SR.MATERIALS: _materials, SR.SHOTS: _shots}, ExportContext()
-        )
-        self.assertEqual(snap.scene_wide, {"materials": None})
-        snap.commit(DictStore)
-        self.assertIsNotNone(SR.MATERIALS.load(DictStore), "the write carries it")
-        self.assertIn("materials", _records(SR.HANDOFF.load(DictStore)))
-        snap.restore_scene_wide(DictStore)
+    def test_the_write_carries_it_and_the_scene_never_does(self):
+        ExportSnapshot.publish(DictStore, {SR.SHOTS: _shots(None)})
+        snap = ExportSnapshot.assemble({SR.MATERIALS: _materials, SR.SHOTS: _shots}, ExportContext())
+        written = snap.compose(DictStore)
+        self.assertIn("materials", _records(json.loads(written["handoff"])))
         self.assertIsNone(SR.MATERIALS.load(DictStore), "the scene never holds it")
-        self.assertNotIn("materials", _records(SR.HANDOFF.load(DictStore)))
-        self.assertIsNotNone(SR.SHOTS.load(DictStore), "the scene's own records stay")
-
-    def test_a_carrier_the_write_alone_needed_is_discarded(self):
-        """Every export states its materials, so the carrier is made for the
-        write; a restore that leaves it holding nothing asks the store to
-        remove it -- the scene left as the export found it -- and one that
-        leaves the scene's own records asks nothing."""
-        calls = []
-
-        def discard(cls, scope):
-            calls.append(scope)
-            return True
-
-        with mock.patch.object(DictStore, "discard_if_empty", classmethod(discard)):
-            snap = ExportSnapshot.assemble({SR.MATERIALS: _materials}, ExportContext())
-            snap.commit(DictStore)
-            snap.restore_scene_wide(DictStore)
-            self.assertEqual(calls, [Scope.DELIVERABLE])
-            calls.clear()
-            snap = ExportSnapshot.assemble(
-                {SR.MATERIALS: _materials, SR.SHOTS: _shots}, ExportContext()
-            )
-            snap.commit(DictStore)
-            snap.restore_scene_wide(DictStore)
-            self.assertEqual(calls, [], "the shots stay, and the carrier with them")
-
-    def test_a_hand_off_produces_it(self):
-        snap = ExportSnapshot.assemble(
-            {SR.MATERIALS: _materials}, ExportContext(mode=ExportContext.HANDOFF)
-        )
-        self.assertIsNotNone(snap.record(SR.MATERIALS))
-        self.assertEqual(snap.scene_wide, {"materials": None})
+        SR.MATERIALS.save(DictStore, {"materials": []})  # a crash of an earlier version left it
+        snap = ExportSnapshot.assemble({}, ExportContext(stored=True))
+        self.assertNotIn("materials", snap.compose(DictStore), "never as stored")
 
     def test_an_authoring_publish_clears_one_it_finds(self):
-        """No write: an import brought it, or a crash left it -- a merge's
-        re-derivation publishes at authoring time, and clears it rather than
-        producing it."""
+        """No write: an import brought it, or a crash left it."""
         SR.MATERIALS.save(DictStore, {"materials": []})
         calls = []
         snap = ExportSnapshot.assemble(
@@ -1907,9 +1763,8 @@ class TestTransientRecords(SceneRecordsCase):
 
 
 class TestSnapshot(SceneRecordsCase):
-    def test_a_scoped_assembly_ships_the_export_set_and_keeps_the_scene_whole(self):
-        """An export-scoped record names only what the write ships, and the
-        scene's own copy is kept for the exporter to put back after it.
+    def test_a_scoped_assembly_ships_the_export_set(self):
+        """An export-scoped record names only what the write ships.
         Measured 2026-10-09: a production FBX's lightmap record named five
         objects of a hidden group the export left out, and the post-write
         embed shipped their stale maps (two it could not find failed the
@@ -1920,58 +1775,11 @@ class TestSnapshot(SceneRecordsCase):
         # the export set, so there is nothing to narrow.
         self.assertFalse(SR.SHOTS.export_scoped)
         producers = {SR.LIGHTMAPS: _scoped_lightmaps, SR.SHOTS: _shots}
-        snap = ExportSnapshot.assemble(producers, ExportContext(scope=("|ROOM",)))
-        self.assertEqual(
-            [o["name"] for o in snap.record(SR.LIGHTMAPS)["objects"]], ["wall"]
-        )
-        self.assertEqual(
-            list(snap.scene_wide), [SR.LIGHTMAPS.key], "only what the scope narrowed"
-        )
-        snap.commit(DictStore)
-        self.assertEqual(
-            len(SR.LIGHTMAPS.load(DictStore)["objects"]),
-            1,
-            "the write ships the scoped copy",
-        )
-        snap.restore_scene_wide(DictStore)
-        self.assertEqual(
-            len(SR.LIGHTMAPS.load(DictStore)["objects"]), 2, "the scene keeps it whole"
-        )
-
-    def test_an_assembly_the_scope_does_not_narrow_has_nothing_to_restore(self):
-        producers = {SR.LIGHTMAPS: _scoped_lightmaps}
-        for scope in (None, ("|ROOM", "|TEMP")):
+        for scope, names in ((("|ROOM",), ["wall"]), (("|PROPS",), None)):
             snap = ExportSnapshot.assemble(producers, ExportContext(scope=scope))
-            self.assertEqual(snap.scene_wide, {}, scope)
-            self.assertIsNone(snap.restore_scene_wide(DictStore), scope)
-
-    def test_the_scene_wide_pass_says_nothing(self):
-        """What a producer logs in the scene-wide pass is said already (a node
-        the write ships) or about one it does not ship: the export log hears
-        the scoped pass alone, and logging is handed back as it was.
-        Added: 2026-10-09"""
-
-        def loud(ctx):
-            logging.getLogger("pythontk.test.loud").warning("scope=%s", ctx.scope)
-            return _scoped_lightmaps(ctx)
-
-        with self.assertLogs("pythontk.test.loud", "WARNING") as logs:
-            snap = ExportSnapshot.assemble(
-                {SR.LIGHTMAPS: loud}, ExportContext(scope=("|ROOM",))
-            )
-        self.assertEqual(logs.output, ["WARNING:pythontk.test.loud:scope=('|ROOM',)"])
-        self.assertIn(SR.LIGHTMAPS.key, snap.scene_wide)
-        self.assertEqual(logging.root.manager.disable, logging.NOTSET)
-
-    def test_a_scope_that_ships_none_of_a_records_nodes_restores_the_whole(self):
-        snap = ExportSnapshot.assemble(
-            {SR.LIGHTMAPS: _scoped_lightmaps}, ExportContext(scope=("|PROPS",))
-        )
-        self.assertIsNone(snap.record(SR.LIGHTMAPS), "nothing lightmapped ships")
-        snap.commit(DictStore)
-        self.assertIsNone(SR.LIGHTMAPS.load(DictStore))
-        snap.restore_scene_wide(DictStore)
-        self.assertEqual(len(SR.LIGHTMAPS.load(DictStore)["objects"]), 2)
+            written = snap.compose(DictStore)
+            self.assertEqual([o["name"] for o in json.loads(written["lightmaps"])["objects"]] if names else written.get("lightmaps"), names)
+            self.assertIn(SR.SHOTS.key, written)
 
     def test_assemble_orders_by_dependency_and_hands_prior_records_over(self):
         ctx = ExportContext()
@@ -1998,7 +1806,7 @@ class TestSnapshot(SceneRecordsCase):
     def test_commit_writes_once_clears_the_empty_and_states_the_note(self):
         SR.LIGHTMAPS.save(DictStore, {"objects": [1]})  # stale, about to be cleared
         snap = ExportSnapshot.assemble(
-            PRODUCERS, ExportContext(source={"application": "test"})
+            PRODUCERS, ExportContext(mode=ExportContext.AUTHORING, source={"application": "test"})
         )
         written = snap.commit(DictStore)
         self.assertIsNone(
@@ -2019,10 +1827,8 @@ class TestSnapshot(SceneRecordsCase):
         choice. Added: 2026-09-21"""
         rendering = {"lightmappedMaterials": {"envMapIntensity": 0.5}}
         producers = {**PRODUCERS, SR.LIGHTMAPS: _scoped_lightmaps}
-        ExportSnapshot.assemble(producers, ExportContext(rendering=rendering)).commit(
-            DictStore
-        )
-        published = SR.RENDERING.load(DictStore)
+        snap = ExportSnapshot.assemble(producers, ExportContext(rendering=rendering))
+        published = json.loads(snap.compose(DictStore)[SR.RENDERING.key])
         self.assertEqual(published["lightmappedMaterials"]["envMapIntensity"], 0.5)
         self.assertEqual(HandoffRecord.overrides(published), rendering)
 
@@ -2031,8 +1837,8 @@ class TestSnapshot(SceneRecordsCase):
         old patch-after-producers pipeline had (three exports logging the right
         clip origin and shipping the old one)."""
         ctx = ExportContext(source={"application": "test"})
-        first = ExportSnapshot.assemble(PRODUCERS, ctx).commit(DictStore)
-        second = ExportSnapshot.assemble(PRODUCERS, ctx).commit(DictStore)
+        first = ExportSnapshot.assemble(PRODUCERS, ctx).compose(DictStore)
+        second = ExportSnapshot.assemble(PRODUCERS, ctx).compose(DictStore)
         self.assertEqual(first, second)
 
     def test_a_reused_context_starts_each_assembly_empty(self):
@@ -2040,8 +1846,7 @@ class TestSnapshot(SceneRecordsCase):
         cleared, a later assembly on the same context must read the store,
         not the shot record an earlier assembly left on the context."""
         ctx = ExportContext()
-        ExportSnapshot.assemble(PRODUCERS, ctx).commit(DictStore)
-        ExportSnapshot.assemble({SR.SHOTS: _nothing}).commit(DictStore)
+        ExportSnapshot.assemble(PRODUCERS, ctx)
         snap = ExportSnapshot.assemble({SR.VISIBILITY: _visibility}, ctx)
         self.assertEqual(snap.record(SR.VISIBILITY)["tracks"], [])
 
@@ -2105,8 +1910,8 @@ class TestSnapshot(SceneRecordsCase):
         self.assertEqual(SR.VISIBILITY.load(DictStore)["tracks"], [1])
 
     def test_a_refused_write_is_isolated(self):
-        """One record the store refuses (a locked attribute) is left as stored
-        and reported; every other record, and the handoff, is still written."""
+        """One record the store refuses (a locked attribute) is reported and left as
+        stored; every other record, and the note, is still written."""
 
         class LockedStore(DictStore):
             @classmethod
@@ -2115,15 +1920,12 @@ class TestSnapshot(SceneRecordsCase):
                     raise RuntimeError("locked")
                 return super().write(scope, key, text)
 
-        table = {
-            SR.LIGHTMAPS: lambda c: SR.LIGHTMAPS.make({"objects": [1]}),
-            SR.SHOTS: _shots,
-        }
-        snap = ExportSnapshot.assemble(table)
+        records = {SR.LIGHTMAPS: {"objects": [1]}, SR.SHOTS: _shots(None)}
         with self.assertLogs(
             "pythontk.core_utils.engines.scene_export", level="WARNING"
         ):
-            written = snap.commit(LockedStore)
+            snap = ExportSnapshot.publish(LockedStore, records)
+        written = snap.written
         self.assertIn(SR.LIGHTMAPS.key, snap.failed)
         self.assertNotIn(SR.LIGHTMAPS.key, written)
         self.assertTrue(SR.SHOTS.is_present(DictStore))
@@ -2131,30 +1933,28 @@ class TestSnapshot(SceneRecordsCase):
         self.assertIn(f"{SR.LIGHTMAPS.key} (FAILED", snap.summary())
         self.assertNotIn(f"{SR.LIGHTMAPS.key} (1", snap.summary())
 
-    def test_handoff_is_never_manufactured_onto_an_empty_carrier(self):
-        snap = ExportSnapshot.assemble({SR.LIGHTMAPS: _nothing})
-        snap.commit(DictStore)
+    def test_a_note_of_nothing_is_never_stored_and_one_is_cleared(self):
+        ExportSnapshot.publish(DictStore, {SR.LIGHTMAPS: None})
         self.assertEqual(DictStore.data, {})
-
-    def test_handoff_is_cleared_when_it_would_describe_nothing(self):
-        SR.LIGHTMAPS.save(DictStore, {"objects": [1]})
-        ExportSnapshot.assemble(
-            {SR.LIGHTMAPS: lambda c: SR.LIGHTMAPS.make({"objects": [1]})}
-        ).commit(DictStore)
+        ExportSnapshot.publish(DictStore, {SR.LIGHTMAPS: {"objects": [1]}})
         self.assertTrue(SR.HANDOFF.is_present(DictStore))
-        ExportSnapshot.assemble({SR.LIGHTMAPS: _nothing}).commit(DictStore)
+        ExportSnapshot.publish(DictStore, {SR.LIGHTMAPS: None})
         self.assertFalse(
             SR.HANDOFF.is_present(DictStore),
             "a lone self-referential channel must not survive",
         )
 
-    def test_a_failing_producer_is_isolated_and_leaves_its_record_as_stored(self):
+    def test_a_failing_producer_is_isolated_and_a_tools_publish_leaves_its_record(self):
+        """What a write does with it: ``test_export_snapshot``
+        ``TestALostRecordShipsNone``."""
         SR.LIGHTMAPS.save(DictStore, {"objects": [1]})
         table = {SR.LIGHTMAPS: _boom, SR.SHOTS: _shots}
         with self.assertLogs(
             "pythontk.core_utils.engines.scene_export", level="WARNING"
         ):
-            snap = ExportSnapshot.assemble(table)
+            snap = ExportSnapshot.assemble(
+                table, ExportContext(mode=ExportContext.AUTHORING)
+            )
         self.assertEqual(snap.failed, {SR.LIGHTMAPS.key})
         snap.commit(DictStore)
         self.assertEqual(
@@ -2163,67 +1963,35 @@ class TestSnapshot(SceneRecordsCase):
         self.assertIn(SR.SHOTS.key, snap.records)
         self.assertIn("FAILED", snap.summary())
 
-    def test_a_handoff_context_refreshes_only_derived_records(self):
+    def test_every_write_runs_every_producer(self):
+        """A write has one mode, whoever writes: a hand-off that refreshed the
+        derived records alone shipped the last publish's shadow settings, and
+        lost a renamed plane's record (2026-12-25). The shots come before the
+        audio, which reads them."""
         ran = []
-        table = {
-            SR.LIGHTMAPS: lambda c: ran.append("lightmaps"),
-            SR.VISIBILITY: lambda c: ran.append("visibility"),
-        }
-        ExportSnapshot.assemble(table, ExportContext(mode=ExportContext.HANDOFF))
-        self.assertEqual(ran, ["visibility"])
-        ExportSnapshot.assemble(
-            table, ExportContext(mode=ExportContext.HANDOFF), only=[SR.LIGHTMAPS]
-        )
-        self.assertEqual(
-            ran,
-            ["visibility"],
-            "naming an authored record does not make a bridge its authority",
-        )
-
-    def test_a_handoff_ships_the_audio_its_scene_plays_now(self):
-        """The audio events are read off the keyed tracks / sound strips an
-        artist moves between one push and the next, like the visibility
-        curves: a hand-off refreshes them. Authored, an engine-bridge FBX
-        shipped the last Scene Exporter run's events (measured: a track
-        added since was missing) or none at all."""
-        ran = []
-        table = {SR.AUDIO: lambda c: ran.append("audio")}
-        ExportSnapshot.assemble(table, ExportContext(mode=ExportContext.HANDOFF))
-        self.assertEqual(ran, ["audio"])
-
-    def test_a_handoff_ships_the_shots_its_scene_holds_now(self):
-        """The shot store is the one authority on the shots record, and the
-        record depends on the live scene (which shots are stale). Authored, a
-        WebXR or engine push shipped the shots as the last Scene Exporter run
-        left them, or none at all: measured 2026-10-21, a fresh scene's Maya
-        push and Blender send carried no shot record -- and the audio record,
-        derived, scoped its events against that stale copy."""
-        ran = []
-        table = {
-            SR.SHOTS: lambda c: ran.append("animation"),
-            SR.AUDIO: lambda c: ran.append("audio"),
-        }
-        ExportSnapshot.assemble(table, ExportContext(mode=ExportContext.HANDOFF))
-        self.assertEqual(ran, ["animation", "audio"], "shots first: audio reads them")
+        specs = (SR.AUDIO, SR.LIGHTMAPS, SR.SHOTS, SR.VISIBILITY)
+        ExportSnapshot.assemble({s: lambda c, s=s: ran.append(s.key) for s in specs})
+        self.assertEqual(sorted(ran), sorted(s.key for s in specs))
+        self.assertLess(ran.index(SR.SHOTS.key), ran.index(SR.AUDIO.key))
 
     def test_a_retired_record_never_rides_into_the_next_export(self):
         """``fbx_takes`` is no record (:attr:`SceneRecords.RETIRED`); a scene
-        published before 0.11.0 still holds one, and the next commit removes
-        it whatever the shots producer does -- returns the shots, nothing, or
-        fails -- so the old takes never ride into the next export."""
-        logger = "pythontk.core_utils.engines.scene_export"
+        published before 0.11.0 still holds one: no write ships it, whatever the shots
+        producer does -- returns the shots, nothing, or fails -- and the next publish
+        removes it."""
         for producer in (_shots, _nothing, _boom):
             with self.subTest(producer=producer.__name__):
                 _older_scene_takes()
-                with self.assertLogs(logger, level="INFO"):
-                    ExportSnapshot.assemble({SR.SHOTS: producer}).commit(DictStore)
+                snap = ExportSnapshot.assemble({SR.SHOTS: producer}, ExportContext(reported=True))
+                self.assertNotIn("fbx_takes", snap.compose(DictStore))
+                with self.assertLogs("pythontk.core_utils.engines.scene_export", level="INFO"):
+                    ExportSnapshot.publish(DictStore, {SR.SHOTS: None})
                 self.assertIsNone(DictStore.read(Scope.DELIVERABLE, "fbx_takes"))
 
     def test_a_reader_sees_a_record_cleared_in_this_assembly_as_absent(self):
         """The shots producer returns nothing (an emptied store): a reader later
-        in the SAME assembly must not fall back to the stored shot record the
-        commit is about to clear."""
-        ExportSnapshot.assemble({SR.SHOTS: _shots}).commit(DictStore)
+        in the SAME assembly must not fall back to the stored shot record."""
+        ExportSnapshot.publish(DictStore, {SR.SHOTS: _shots(None)})
         seen = {}
 
         def reader(ctx):
@@ -2299,8 +2067,8 @@ class TestRecordTransfer(SceneRecordsCase):
 
     # ------------------------------------------------------------- the plan
     def test_a_carrier_of_derived_records_and_its_own_baseline_is_empty(self):
-        """Nothing to decide: deliverables are re-derived, a baseline describes
-        its own scene -- so no prompt, and the carrier can simply go."""
+        """Nothing to decide: what a deliverable states of the nodes comes with them, a
+        baseline describes its own scene -- so no prompt, and the carrier can simply go."""
         other = self._other(
             private={"hierarchy_baseline": {"format": 1, "paths": ["a"]}},
             deliverable={
@@ -2311,7 +2079,6 @@ class TestRecordTransfer(SceneRecordsCase):
         merge = RecordTransfer.between(DictStore, other)
         self.assertTrue(merge.is_empty)
         self.assertEqual(merge.summary(), [])
-        self.assertEqual(merge.rederive, [SR.LIGHTMAPS, SR.HANDOFF])
 
     def test_an_empty_carrier_is_empty(self):
         self.assertTrue(RecordTransfer.between(DictStore, {}).is_empty)
@@ -2507,6 +2274,17 @@ class TestRecordTransfer(SceneRecordsCase):
         _, ctx = self._merge({Scope.PRIVATE: {"toolX": "b"}})
         self.assertEqual(DictStore.read(Scope.PRIVATE, "toolX"), "a")
         self.assertIn("toolX", ctx.notes[0])
+
+    def test_the_stamp_of_another_file_is_no_channel_of_it(self):
+        """The ids are good for their own file: nothing to merge, ask of or note."""
+        stamped = {Scope.DELIVERABLE: {SR.OBJECT_ID: "theirs"}}
+        self.assertEqual(RecordTransfer.between(DictStore, stamped).incoming, [])
+        _, ctx = self._merge(stamped)
+        self.assertIsNone(DictStore.read(Scope.DELIVERABLE, SR.OBJECT_ID))
+        DictStore.write(Scope.DELIVERABLE, SR.OBJECT_ID, "ours")
+        _, ctx = self._merge(stamped)
+        self.assertEqual(DictStore.read(Scope.DELIVERABLE, SR.OBJECT_ID), "ours")
+        self.assertEqual(ctx.notes, [])
 
     # --------------------------------------------------------------- respell
     def test_names_are_respelled_before_the_merge(self):
@@ -2920,6 +2698,25 @@ class TestStoreCrossings(unittest.TestCase):
         self.assertEqual([kind for kind, _other in calls], ["discard"])
         self.assertTrue(any("MOD: not merged" in n for n in ctx.notes), ctx.notes)
 
+    def test_a_merge_joins_what_the_module_states_of_its_nodes_and_a_discard_drops_it(self):
+        """One record on one carrier: the entries of the module's nodes join the scene's
+        own record, which states its own nodes as it did.  A record derived from the
+        scene (the takes) is the producers' alone."""
+        carrier = {
+            SR.LIGHTMAPS.key: SR.LIGHTMAPS.make({"objects": [{"name": "crate"}]}).text,
+            SR.SHOTS.key: _shots(None).text,
+        }
+        SR.LIGHTMAPS.save(_CarrierStore, {"objects": [{"name": "wall"}]})
+        own = SR.LIGHTMAPS.load(_CarrierStore)
+        _CarrierStore.discard_carriers({Scope.DELIVERABLE: dict(carrier)})
+        self.assertEqual(SR.LIGHTMAPS.load(_CarrierStore), own)
+        _CarrierStore.merge_carriers({Scope.DELIVERABLE: dict(carrier)})
+        self.assertEqual(
+            [entry["name"] for entry in SR.LIGHTMAPS.load(_CarrierStore)["objects"]],
+            ["wall", "crate"],
+        )
+        self.assertFalse(SR.SHOTS.is_present(_CarrierStore))
+
     def test_a_carrier_the_store_calls_its_own_is_merged_into_nothing(self):
         """``_foreign_carriers`` decides: an adopted carrier is not merged into
         itself -- but a discard still removes it."""
@@ -2979,35 +2776,6 @@ class TestStoreCrossings(unittest.TestCase):
         private, _deliverable = self._one_unreadable()
         _CarrierStore.discard_carriers({Scope.PRIVATE: private})
         self.assertEqual(_CarrierStore.deleted, [private])
-
-    def test_deliverables_are_produced_again_once_the_carriers_are_gone(self):
-        """They are produced from what the scene keeps.  Produced while the
-        other carriers stood, a discard derived them from the records it
-        drops -- a carrier the import adopted as the scene's own is still
-        the scene's then -- and wrote them into that carrier, which went
-        next."""
-        order = []
-        carriers = {
-            **self._private(audio_file_map={"2": "b.wav"}),
-            Scope.DELIVERABLE: {SR.LIGHTMAPS.key: json.dumps({"objects": [1]})},
-        }
-        with (
-            mock.patch.object(
-                _CarrierStore,
-                "_delete_carrier",
-                side_effect=lambda c: order.append("x"),
-            ),
-            mock.patch.object(
-                _CarrierStore,
-                "_rederive",
-                side_effect=lambda s, c: order.append("derive"),
-            ),
-        ):
-            _CarrierStore.discard_carriers(carriers)
-            self.assertEqual(order, ["x", "x", "derive"])
-            del order[:]
-            _CarrierStore.merge_carriers(carriers)
-            self.assertEqual(order, ["x", "x", "derive"])
 
     def test_owners_store_what_they_hold_unsaved_before_a_crossing_reads(self):
         """An owner's store may write on idle (Maya coalesces a mutation into
@@ -3135,6 +2903,7 @@ class TestProjectRelativePaths(SceneRecordsCase):
 
     OLD = os.path.abspath("/work/proj")
     NEW = os.path.abspath("/work/shows/copy")
+    MODULE = os.path.abspath("/work/modules/office")  # with the others: a test may leave another drive the current one
     LIB = os.path.abspath("/work/library")
 
     @staticmethod
@@ -3151,6 +2920,7 @@ class TestProjectRelativePaths(SceneRecordsCase):
                 SR.AUDIO_FILE_MAP,
                 SR.LIGHTMAP_DIRS,
                 SR.LIGHTMAP_WRITERS,
+                SR.SAVED_FROM,
             ],
         )
         self.assertEqual(SR.HIERARCHY_BASELINE.path_keys, ("scene",))
@@ -3239,7 +3009,6 @@ class TestProjectRelativePaths(SceneRecordsCase):
         """``SceneStoreBase`` supplies the bases: the store's
         :meth:`project_root` for a hand-off either way, and a module merge's
         own project passed by the importer (the DCC knows the file)."""
-        module = os.path.abspath("/work/modules/office")
         _CarrierStore.reset()
         self.addCleanup(_CarrierStore.reset)
         with mock.patch.object(
@@ -3262,7 +3031,7 @@ class TestProjectRelativePaths(SceneRecordsCase):
                     }
                 },
                 source="MOD",
-                source_path_base=module,
+                source_path_base=self.MODULE,
             )
         self.assertEqual(
             SR.LIGHTMAP_DIRS.load(_CarrierStore)["m.exr"],
@@ -3295,22 +3064,101 @@ class TestProjectRelativePaths(SceneRecordsCase):
 
     def test_a_modules_copy_arrives_spelled_from_the_host(self):
         """A referenced module's paths are spelled from ITS project."""
-        module = os.path.abspath("/work/modules/office")
         RecordTransfer.merge_record(
             DictStore,
             SR.LIGHTMAP_DIRS,
             {"m.exr": "sourceimages/lm"},
-            TransferContext(source_path_base=module, path_base=self.OLD),
+            TransferContext(source_path_base=self.MODULE, path_base=self.OLD),
         )
         landed = SR.LIGHTMAP_DIRS.load(DictStore)["m.exr"]
         self.assertEqual(landed, "../modules/office/sourceimages/lm")
-        # normcase: OLD is taken at import and *module* here, and a test between
-        # them can leave the working directory's drive spelled the other case
-        # (o: / O:), the same folder to Windows.
-        self.assertEqual(
-            os.path.normcase(self._abs(self.OLD, landed)),
-            os.path.normcase(self._abs(module, "sourceimages/lm")),
-        )
+        self.assertEqual(self._abs(self.OLD, landed), self._abs(self.MODULE, "sourceimages/lm"))
+
+
+class TestSceneProject(SceneRecordsCase):
+    """The project a scene's files belong to, and the scene a scratch copy stands in for: one
+    rule for every store. A host answers its open file, the session's project and how a save is
+    caught (``scene_path``, ``_session_root``, ``_arm_twin_save``)."""
+
+    def setUp(self):
+        super().setUp()
+        from pythontk.file_utils.temp_artifacts import TempArtifacts
+
+        temp = TempArtifacts("ptk_scene_project", policy="scoped")
+        self.addCleanup(temp.cleanup)
+        self.tmp = temp.dir_path()
+        self.proj = os.path.join(self.tmp, "proj")
+        os.makedirs(os.path.join(self.proj, "scenes"))
+        pathlib.Path(self.proj, "workspace.mel").write_text('workspace -fr "sourceImages" "maps";\n')
+        self.source = os.path.join(self.proj, "scenes", "room.other")
+        self.twin = os.path.join(self.tmp, "opened", "room_other.scene")
+        os.makedirs(os.path.dirname(self.twin))
+        for path in (self.source, self.twin):
+            pathlib.Path(path).write_text("")
+        test = self
+        self.scene, self.session, self.armed = "", None, 0
+
+        class Store(DictStore):
+            @classmethod
+            def scene_path(cls):
+                return test.scene
+
+            @classmethod
+            def _session_root(cls):
+                return test.session
+
+            @classmethod
+            def _arm_twin_save(cls):
+                test.armed += 1
+
+        self.store = Store
+        self.addCleanup(Store.set_scene_source, self.twin, None)
+
+    def _same(self, path, expected):
+        self.assertEqual(os.path.normcase(path or ""), os.path.normcase(expected))
+
+    def test_a_stand_in_belongs_to_its_sources_project(self):
+        self.scene = self.twin
+        self._same(self.store.scene_project_root(), os.path.dirname(self.twin))
+        self._same(self.store.set_scene_source(self.twin, self.source), self.source)
+        self._same(self.store.scene_source(), self.source)
+        self._same(self.store.scene_project_root(), self.proj)
+        self._same(self.store.scene_workspace().source_images_dir, os.path.join(self.proj, "maps"))
+
+    def test_a_stand_in_leaves_temp_at_its_first_save(self):
+        self.assertIsNone(self.store.twin_save_target(self.twin), "it stands in for nothing")
+        self.store.set_scene_source(self.twin, self.source)
+        scenes = os.path.join(self.proj, "scenes")
+        first = self.store.twin_save_target(self.twin)
+        self._same(first, os.path.join(scenes, "room_other.scene"))
+        pathlib.Path(first).write_text("another's")
+        second = self.store.twin_save_target(self.twin)
+        self._same(os.path.dirname(second), scenes)
+        self.assertFalse(os.path.exists(second), "never over a file already there")
+        with mock.patch("pythontk.TempArtifacts.contains", return_value=False):
+            self.assertIsNone(self.store.twin_save_target(self.twin), "it saves where it is")
+
+    def test_only_a_recorded_stand_in_arms_the_save_and_none_forgets_it(self):
+        self.assertIsNone(self.store.set_scene_source("", self.source))
+        self.assertIsNone(self.store.set_scene_source(self.twin, None))
+        self.assertEqual(self.armed, 0)
+        self.store.set_scene_source(self.twin, self.source)
+        self.assertEqual(self.armed, 1)
+        self.assertIsNone(self.store.set_scene_source(self.twin, None))
+        self.assertEqual((self.armed, self.store.scene_source(self.twin)), (1, None))
+
+    def test_an_unsaved_scene_has_the_sessions_project_or_none(self):
+        self.assertIsNone(self.store.scene_source())
+        self.assertIsNone(self.store.twin_save_target())
+        self.assertIsNone(self.store.scene_workspace())
+        self.assertIsNone(self.store.scene_project_root())
+        self.assertEqual(self.store.scene_source_images_dir("baked"), "")
+        self.session = self.proj
+        self._same(self.store.scene_project_root(), self.proj)
+        folder = self.store.scene_source_images_dir("baked")
+        self._same(folder, os.path.join(self.proj, "maps", "baked"))
+        self.assertFalse(os.path.isdir(folder))
+        self.assertTrue(os.path.isdir(self.store.scene_source_images_dir("baked", create=True)))
 
 
 class TestWriterStamp(SceneRecordsCase):
@@ -3376,6 +3224,8 @@ class TestWriterStamp(SceneRecordsCase):
         self.assertEqual(SR.with_stamps(), [SR.HIERARCHY_BASELINE, SR.LIGHTMAP_WRITERS])
         self.assertEqual(SR.HIERARCHY_BASELINE.stamp_keys, ("scene",))
         self.assertIsNone(SR.LIGHTMAP_WRITERS.stamp_keys, "every value")
+        self.assertFalse(SR.HIERARCHY_BASELINE.stamps_files, "it is only in the scene")
+        self.assertTrue(SR.LIGHTMAP_WRITERS.stamps_files)
         for spec in SR.with_stamps():
             self.assertTrue(spec.paths, spec.key)
             if spec.path_keys is not None:  # every stamp key re-spelled too
@@ -3485,6 +3335,146 @@ class TestWriterStamp(SceneRecordsCase):
         self.assertEqual(
             SR.LIGHTMAP_WRITERS.load(self.store)["a.exr"], "../proj/scenes/copy.ma"
         )
+
+    # -- the file a Save As left behind (2026-12-24) -------------------------------
+
+    def _save(self, name, project=None, **how):
+        """The open scene saved as *name*, as a host's save hook has it."""
+        path = os.path.join(project or self.proj, "scenes", name)
+        how.setdefault("saved_from", self.scene)
+        base = self.store.project_root_of(self.scene)
+        snapshot = self.store.respell_for_write(
+            path, base, first_save=not self.scene, **how
+        )
+        pathlib.Path(path).write_text("")
+        return path, snapshot
+
+    def test_a_file_a_save_as_left_behind_is_never_read_as_renamed(self):
+        """Bug: the old version archived after a Save As read as the scene
+        renamed, so the new one took its files for its own: a re-bake deleted
+        the maps the archived scene still reads. Fixed: 2026-12-24"""
+        self.scene = self.source
+        SR.LIGHTMAP_WRITERS.save(self.store, {"a.exr": "scenes/source.ma"})
+        self.scene, _ = self._save("v2.ma")
+        os.remove(self.source)
+        self.assertFalse(self.store.written_here("scenes/source.ma"))
+        self.scene, _ = self._save("v2.ma")
+        self.assertEqual(SR.LIGHTMAP_WRITERS.load(self.store)["a.exr"], "scenes/source.ma")
+        SR.LIGHTMAP_WRITERS.save(
+            self.store, {"a.exr": "scenes/source.ma", "b.exr": "scenes/v2.ma"}
+        )
+        self.scene, _ = self._save("v3.ma")
+        os.remove(os.path.join(self.proj, "scenes", "v2.ma"))
+        for stamp in ("scenes/source.ma", "scenes/v2.ma"):
+            self.assertFalse(self.store.written_here(stamp), stamp)
+
+    def test_a_record_kept_in_the_scene_is_its_own_once_the_old_file_is_gone(self):
+        """Bug: a scene renamed by a Save As, its old file then deleted, lost its
+        export baseline, which no other scene can read. A map it names is on disk,
+        for the old file to read wherever that went. Fixed: 2026-12-24"""
+        baseline, old = SR.HIERARCHY_BASELINE, "scenes/source.ma"
+        for maps in ({}, {"a.exr": old}):
+            with self.subTest(maps=maps):
+                pathlib.Path(self.source).write_text("")
+                self.scene = self.source
+                SR.SAVED_FROM.save(self.store, None)
+                SR.LIGHTMAP_WRITERS.save(self.store, maps or None)
+                baseline.save(self.store, {"scene": old, "paths": []})
+                self.scene, _ = self._save("v2.ma")
+                self.assertFalse(self.store.written_here(old, in_scene=True), "a copy's")
+                self.assertEqual(bool(SR.SAVED_FROM.load(self.store)), bool(maps))
+                os.remove(self.source)
+                self.assertTrue(self.store.written_here(old, in_scene=True))
+                self.assertEqual(self.store.written_here(old), not maps)
+                self.scene, _ = self._save("v2.ma")
+                self.assertEqual(baseline.load(self.store)["scene"], "scenes/v2.ma")
+                self.assertEqual(SR.LIGHTMAP_WRITERS.load(self.store, {}), maps)
+
+    def test_a_record_of_one_file_and_its_writer_follows_the_rule_for_files(self):
+        """The mesh a scene sent, beside its sender: a mesh is on disk. Bug: the
+        next save took the archived scene's for its own. Fixed: 2026-12-24"""
+        sent = RecordSpec(
+            "sent_mesh",
+            Scope.PRIVATE,
+            1,
+            owner="Tool",
+            description="a mesh and its sender",
+            envelope=False,
+            merge=SR.Merge.OWN,
+            paths=("mesh", "scene"),
+            stamps=("scene",),
+        )
+        records = [*SR.all(), sent]
+        with mock.patch.object(self.store, "records", lambda: records):
+            self.scene = self.source
+            sent.save(self.store, {"mesh": "cache/a.fbx", "scene": "scenes/source.ma"})
+            self.scene, _ = self._save("v2.ma")
+            os.remove(self.source)
+            for _lap in range(2):
+                stamp = sent.load(self.store)["scene"]
+                self.assertEqual(stamp, "scenes/source.ma")
+                self.assertFalse(self.store.written_here(stamp))
+                self.scene, _ = self._save("v2.ma")
+
+    def test_a_scene_renamed_outside_is_still_its_own_after_a_save_as(self):
+        self.scene = self.source
+        SR.LIGHTMAP_WRITERS.save(self.store, {"a.exr": "scenes/source.ma"})
+        self.scene, _ = self._save("v2.ma")
+        SR.LIGHTMAP_WRITERS.save(self.store, {"b.exr": "scenes/v2.ma"})
+        renamed = os.path.join(self.proj, "scenes", "room.ma")
+        os.rename(self.scene, renamed)
+        self.scene = renamed
+        self.assertTrue(self.store.written_here("scenes/v2.ma"))
+
+    def test_the_files_left_behind_are_kept_while_a_stamp_names_them(self):
+        self.scene = self.source
+        SR.LIGHTMAP_WRITERS.save(self.store, {"a.exr": "scenes/source.ma"})
+        for name in ("v2.ma", "v3.ma", "v4.ma"):
+            self.scene, _ = self._save(name)
+        self.assertEqual([*SR.SAVED_FROM.load(self.store).values()], ["scenes/source.ma"])
+        SR.LIGHTMAP_WRITERS.save(self.store, {"a.exr": "scenes/v4.ma"})
+        self.scene, _ = self._save("v4.ma")
+        self.assertIsNone(SR.SAVED_FROM.load(self.store))
+
+    def test_a_save_back_over_the_file_left_behind_owns_what_that_wrote(self):
+        """Nothing else holds those files now."""
+        self.scene = self.source
+        SR.LIGHTMAP_WRITERS.save(self.store, {"a.exr": "scenes/source.ma"})
+        self.scene, _ = self._save("v2.ma")
+        self.scene, _ = self._save("source.ma")
+        self.assertIsNone(SR.SAVED_FROM.load(self.store))
+        self.assertTrue(self.store.written_here("scenes/source.ma"))
+
+    def test_a_project_moved_whole_still_knows_the_files_left_behind(self):
+        """And one the scene is saved into names them where they are."""
+        self.scene = self.source
+        SR.LIGHTMAP_WRITERS.save(self.store, {"a.exr": "scenes/source.ma"})
+        self.scene, _ = self._save("v2.ma")
+        os.remove(self.source)
+        moved = f"{self.proj}_moved"
+        os.rename(self.proj, moved)
+        self.scene = os.path.join(moved, "scenes", "v2.ma")
+        self.assertFalse(self.store.written_here("scenes/source.ma"))
+        other = os.path.join(os.path.dirname(self.proj), "other")
+        os.makedirs(os.path.join(other, "scenes"))
+        pathlib.Path(other, "workspace.mel").write_text("")
+        self.scene, _ = self._save("v3.ma", other)
+        self.assertEqual(
+            [*SR.SAVED_FROM.load(self.store).values()], ["../proj_moved/scenes/source.ma"]
+        )
+        self.assertFalse(self.store.written_here("../proj_moved/scenes/source.ma"))
+
+    def test_a_write_that_saves_no_scene_notes_no_file(self):
+        """An export, a copy, an autosave; and a save that failed is put back."""
+        self.scene = self.source
+        SR.LIGHTMAP_WRITERS.save(self.store, {"a.exr": "scenes/source.ma"})
+        before = self.store.path_records()
+        self._save("copy_of_it.ma", saved_from=None)
+        self.assertEqual(self.store.path_records(), before)
+        _path, snapshot = self._save("v2.ma")
+        self.assertNotEqual(self.store.path_records(), before)
+        self.store.restore_path_records(snapshot)
+        self.assertEqual(self.store.path_records(), before)
 
     def test_no_stamp_stamps_nothing(self):
         self._unsaved_records()
@@ -4284,11 +4274,11 @@ class TestGlbMedia(unittest.TestCase):
         ):
             with self.subTest(part=part):
                 self.assertIn(part, text)
-        # What ignoring case means is stated once, in the name rule every record shares.
-        from pythontk.core_utils.engines.scene_export.scene_records import NodeNames
+        # What ignoring case means is stated once, in the rule every record shares.
+        from pythontk.core_utils.engines.scene_export.record_ids import RecordIds
 
         self.assertIn(
-            "lower-cased as Python's `str.lower` and JavaScript's `toLowerCase`", NodeNames.TEXT
+            "lower-cased as Python's `str.lower` and JavaScript's `toLowerCase`", RecordIds.TEXT
         )
         self.assertNotIn("str.lower", text)
 
@@ -4385,11 +4375,12 @@ class TestNodeNames(unittest.TestCase):
         for name in ("b:Crate", "|grp2|Crate", "|top|grp1|a:Crate", "y:Lamp", "ns:Box", "|grp|Box"):
             self.assertNotIn(name, shipped)
 
-    def test_a_producer_asks_in_its_hosts_spelling(self):
-        """A DAG path is where a host keeps its node, the file names it by its
-        last name: ``ExportContext.ships`` asks by that name."""
-        ctx = ExportContext(nodes=frozenset({"a:Crate"}))
+    def test_a_producer_asks_by_the_whole_path(self):
+        """Two nodes may share their last name, so ``ExportContext.ships`` asks by the
+        path the host states both in."""
+        ctx = ExportContext(nodes=frozenset({"|grp1|a:Crate"}))
         self.assertTrue(ctx.ships("|grp1|a:Crate"))
+        self.assertFalse(ctx.ships("|grp2|a:Crate"))
         self.assertFalse(ctx.ships("|grp1|b:Crate"))
 
 

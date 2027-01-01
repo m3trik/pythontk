@@ -45,6 +45,14 @@ class MathTest(BaseTestCase):
         pairs = set(zip(rows, cols))
         self.assertEqual(pairs, {(0, 1), (1, 0), (2, 2)})
 
+    def test_is_near_counts_by_how_far_the_numbers_reach(self):
+        """What single precision leaves of a number grows with it: a limit does too."""
+        far, by = [0.0, 1000.0], 1e-3
+        self.assertTrue(MathUtils.is_near(far, [by, 1000.0], 2e-6))
+        self.assertFalse(MathUtils.is_near([0.0, 1.0], [by, 1.0], 2e-6))
+        self.assertFalse(MathUtils.is_near([0.0, 0.0], [by, 0.0], 2e-6))  # never less than one
+        self.assertFalse(MathUtils.is_near(far, [float("nan"), 1000.0], 2e-6))
+
     # -------------------------------------------------------------------------
     # fit_similarity
     # -------------------------------------------------------------------------
@@ -371,6 +379,15 @@ class MathTest(BaseTestCase):
     # -------------------------------------------------------------------------
     # Cross Product Tests
     # -------------------------------------------------------------------------
+
+    def test_cross_product_normalizes_by_the_angle_not_the_size(self):
+        """Two tiny edges have a normal like any other, and two long parallel ones none."""
+        x, y, z = MathUtils.cross_product((2e-5, 0, 0), (0, 2e-5, 0), normalize=1)
+        self.assertAlmostEqual(z, 1.0)
+        self.assertEqual((x, y), (0.0, 0.0))
+        along = (1e6, 2e6, 3e6)
+        nudged = (3.3e6, 6.6e6, 9.9e6 + 1e-9)  # parallel but for rounding
+        self.assertLess(max(map(abs, MathUtils.cross_product(along, nudged, normalize=1))), 0.5)
 
     def test_cross_product_basic(self):
         """Test cross_product calculates vector product."""
@@ -1145,6 +1162,7 @@ class MathTest(BaseTestCase):
         self.assertEqual(MathUtils.metres_per_unit("km"), 1000.0)
         self.assertIsNone(MathUtils.metres_per_unit("parsec"))
         self.assertEqual(MathUtils.metres_per_unit("parsec", 1.0), 1.0)
+        self.assertEqual(MathUtils.metres_per_unit(0.0254), 0.0254, "the meters themselves")
 
     def test_radians_per_unit_reads_the_one_angle_table(self):
         """Radians in one angle unit, any case, *default* for one the table
@@ -1265,6 +1283,94 @@ class MathTest(BaseTestCase):
             MathUtils.cross_product((1, 2, 3), (1, 1, -1), None, 1),
             (-0.7715167498104595, 0.6172133998483676, -0.1543033499620919),
         )
+
+    def test_matrix_product_takes_nested_rows_of_any_matching_size(self):
+        self.assertEqual(
+            MathUtils.matrix_product(((1, 2, 3), (4, 5, 6)), ((1, 0), (0, 1), (2, -1))),
+            [[7, -1], [16, -1]],
+        )
+        turn, move = [[0, -1], [1, 0]], [[2, 0], [0, 3]]
+        self.assertEqual(MathUtils.matrix_product(turn, move), [[0, -3], [2, 0]])
+        self.assertEqual(MathUtils.matrix_product(move, turn), [[0, -2], [3, 0]], "the order counts")
+
+    def test_matrix_product_is_each_row_by_each_column_to_the_last_digit(self):
+        """Added: 2026-12-23: what callers wrote by hand, which saved values and exact compares rest on."""
+        a = [[math.sin(4 * r + c + 1) for c in range(4)] for r in range(4)]
+        b = [[math.cos(4 * r + c + 1) / 3 for c in range(4)] for r in range(4)]
+        self.assertEqual(
+            MathUtils.matrix_product(a, b),
+            [[sum(a[r][k] * b[k][c] for k in range(4)) for c in range(4)] for r in range(4)],
+        )
+
+    def test_matrix_product_refuses_sizes_that_do_not_meet(self):
+        with self.assertRaises(ValueError):
+            MathUtils.matrix_product([[1, 2, 3]], [[1, 2, 3]])
+        with self.assertRaises(ValueError):
+            MathUtils.matrix_product([[1, 2], [3]], [[1, 0], [0, 1]])
+
+    def test_flat_matrix_product_is_a_then_b_as_16_numbers(self):
+        """Added: 2026-12-23. Points are rows, so the left matrix applies first."""
+        double = (2, 0, 0, 0, 0, 2, 0, 0, 0, 0, 2, 0, 0, 0, 0, 1)
+        move = (1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 5, 6, 7, 1)
+        self.assertEqual(
+            MathUtils.flat_matrix_product(double, move), [2, 0, 0, 0, 0, 2, 0, 0, 0, 0, 2, 0, 5, 6, 7, 1]
+        )
+        self.assertEqual(
+            MathUtils.flat_matrix_product(move, double)[12:], [10, 12, 14, 1], "the order counts"
+        )
+        with self.assertRaises(ValueError):
+            MathUtils.flat_matrix_product(double[:12], move)
+
+    def test_flat_matrix_product_adds_left_to_right_to_the_last_digit(self):
+        """Added: 2026-12-23. Converted scenes and rig records save these digits, and ``sum``
+        rounds floats another way from Python 3.12 on: each term is added in turn."""
+        a = [math.sin(i + 1) * 10 for i in range(16)]
+        b = [math.cos(i + 1) / 3 for i in range(16)]
+        self.assertEqual(
+            MathUtils.flat_matrix_product(a, b),
+            [
+                a[r * 4] * b[c] + a[r * 4 + 1] * b[4 + c] + a[r * 4 + 2] * b[8 + c] + a[r * 4 + 3] * b[12 + c]
+                for r in range(4)
+                for c in range(4)
+            ],
+        )
+
+    def test_flat_matrix_inverse_undoes_any_matrix_that_has_one(self):
+        """Added: 2026-12-23. A turned, mirrored, scaled and sheared place, and a matrix that
+        is no place (its fourth column says so); by columns as by rows."""
+        c, s = math.cos(0.7), math.sin(0.7)
+        place = [2 * c, 2 * s, 0, 0, -s - 0.4 * c, c - 0.4 * s, 0.3, 0, 0, 0, -5, 0, 5, 6, 7, 1]
+        across = [place[column * 4 + row] for row in range(4) for column in range(4)]
+        for name, m in (("place", place), ("across", across), ("projection", [1, 0, 0, 0.5, *place[4:15], 3])):
+            with self.subTest(name):
+                back = MathUtils.flat_matrix_product(m, MathUtils.flat_matrix_inverse(m))
+                for at, value in enumerate(back):
+                    self.assertAlmostEqual(value, float(at % 5 == 0), places=14)
+        self.assertEqual(MathUtils.flat_matrix_inverse(place)[3::4], [0.0, 0.0, 0.0, 1.0])
+
+    def test_flat_matrix_inverse_refuses_what_has_none(self):
+        """Added: 2026-12-23. Its callers differ on what stands in for one: a converted scene
+        takes the identity, a rig's plan stops."""
+        flat = [1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 5, 6, 7, 1]
+        with self.assertRaises(ZeroDivisionError):
+            MathUtils.flat_matrix_inverse(flat)
+        with self.assertRaises(ValueError):
+            MathUtils.flat_matrix_inverse(flat[:12])
+
+    def test_flat_matrix_inverse_tells_no_inverse_from_a_small_one(self):
+        """Bug, fixed 2026-12-27: rows that lie in one plane but for what rounding leaves gave
+        numbers near 1e15, not the error; however small a size is, it has its inverse."""
+        plane = [1, 2, 3, 0, 4, 5, 6, 0, 7, 8, 9, 0, 0, 0, 0, 1]
+        for name, m in (("a place", plane), ("no place", [*plane[:3], 0.5, *plane[4:]]), ("a small one", [v * 1e-9 for v in plane[:15]] + [1])):
+            with self.subTest(name), self.assertRaises(ZeroDivisionError):
+                MathUtils.flat_matrix_inverse(m)
+        c, s = math.cos(0.7), math.sin(0.7)
+        for x, y in ((1e-9, 1.0), (1e-9, 1e-9), (1e6, 1e-9), (1e-60, 1e-60)):
+            with self.subTest(size=(x, y)):
+                small = [x * c, x * s, 0, 0, -y * s, y * c, 0, 0, 0, 0, y, 0, 5, 6, 7, 1]
+                back = MathUtils.flat_matrix_product(MathUtils.flat_matrix_inverse(small), small)
+                for at in (0, 5, 10, 15):
+                    self.assertAlmostEqual(back[at], 1.0, places=9)
 
     def test_get_angle_from_two_vectors_identical_no_domain_error(self):
         # Regression: dot/(len*len) rounds to 1.0000000000000002 for identical
@@ -1610,6 +1716,37 @@ class MathTest(BaseTestCase):
         self.assertAlmostEqual(m_out[1], 2.0, places=6)
         self.assertAlmostEqual(m_out[0], 2.0, places=6)
 
+    def test_bezier_stray_is_the_farthest_point_of_the_cubic(self):
+        """Against the cubic itself, sampled: control points on one side of the
+        line, on both, one on it, both on it."""
+        import numpy as np
+
+        first = [1.0, 1.0, 1.0, 0.0, 0.0, 2.0, -3.0, 1.0, 1.0, 0.0]
+        second = [1.0, -1.0, 0.0, 1.0, -2.5, 1.0, -0.5, 1.0 + 1e-13, 2.0, 0.0]
+        s = np.linspace(0.0, 1.0, 20001)[:, None]
+        drawn = 3 * s * (1 - s) ** 2 * first + 3 * s**2 * (1 - s) * second
+        np.testing.assert_allclose(
+            MathUtils.bezier_stray(first, second),
+            np.abs(drawn).max(axis=0),
+            atol=1e-7,
+        )
+
+    def test_spans_with_a_frame(self):
+        """Only a span with a whole frame inside it can show what it plays there."""
+        times = [0, 1, 2.5, 3, 5, 5.25, 5.75, 6.5, 6.9999999, 8.0000001]
+        self.assertEqual(
+            MathUtils.spans_with_a_frame(times).tolist(),
+            [False, True, False, True, False, False, True, False, False],
+        )
+        self.assertEqual(MathUtils.spans_with_a_frame([4.0]).tolist(), [])
+
+    def test_unkeyed_frames(self):
+        """The frames a reader has to be asked for, one inside each span the other names."""
+        times = [0.5, 1, 2.5, 3, 5, 5.25, 5.75, 6.5, 6.9999999, 8.0000001, 10.5]
+        self.assertEqual(MathUtils.unkeyed_frames(times).tolist(), [2, 4, 6, 9, 10])
+        for every in ([], [4.0], [0, 1, 2], [0.25, 0.75]):
+            self.assertEqual(MathUtils.unkeyed_frames(every).tolist(), [])
+
     def test_reduce_samples_refines_where_one_cubic_cannot_hold_the_shape(self):
         """A monotone rise with shoulders has NO interior extremum, so extrema
         alone hand one cubic 300 samples it cannot trace (4% of amplitude);
@@ -1657,6 +1794,8 @@ class MathTest(BaseTestCase):
         self.assertFalse(MathUtils.keyed_every_frame(*sparse), "one value held at an author's keys")
         steps = ([10, 11, 50, 51, 90], [0.0, 1.0, 1.0, 0.0, 0.0])
         self.assertFalse(MathUtils.keyed_every_frame(*steps), "a step's pair a frame apart")
+        jumps = ([0, 0.02, 0.04, 10, 10.02, 24], [0.0, 0.0, 2.0, 2.0, 3.0, 3.0])
+        self.assertFalse(MathUtils.keyed_every_frame(*jumps), "keys a hair apart draw a jump")
         self.assertFalse(MathUtils.keyed_every_frame([1, 5], [2.0, 2.0]), "two keys: an author's")
         self.assertFalse(MathUtils.keyed_every_frame([3], [1.0]))
 
@@ -1798,6 +1937,19 @@ class NearestTrianglesTest(unittest.TestCase):
     def test_a_point_on_the_surface_is_no_distance_away(self):
         distances, _ = MathUtils.nearest_triangles([(0.25, 0.25, 10.0)], self.POINTS, self.TRIANGLES)
         self.assertAlmostEqual(float(distances[0]), 0.0)
+
+    def test_a_triangle_thin_as_a_needle_is_measured_to_its_edges(self):
+        # Three corners in a line, or as near one as rounding leaves them, span no plane to read a
+        # region of: what is nearest lies on the longest edge.
+        draw = np.random.default_rng(0)
+        for height in (0.0, 1e-12, 1e-8, 1e-6):
+            for order in ([0, 1, 2], [0, 2, 1], [2, 0, 1]):
+                for _ in range(400):
+                    a, b, point = draw.random((3, 3))
+                    c = a + draw.random() * (b - a) + height * draw.normal(size=3)
+                    along = np.clip((point - a) @ (b - a) / ((b - a) @ (b - a)), 0, 1)
+                    distance = MathUtils.nearest_triangles([point], [a, b, c], order)[0][0]
+                    self.assertAlmostEqual(distance, np.linalg.norm(a + along * (b - a) - point), delta=1e-9 + 10 * height)
 
     def test_many_points_are_measured_in_pieces_with_the_same_answer(self):
         draw = np.random.default_rng(0)

@@ -29,7 +29,7 @@ clusters, for navigation:
   :mod:`.symbol_record`, :mod:`.status_badge`, :mod:`.test_sandbox`,
   :mod:`.doc_audit`, :mod:`.deprecation`, :mod:`.conformance`, :mod:`.upstream_patch`,
   :mod:`.package_requirement`.
-- **Pipeline primitives** — :mod:`.task_factory`, :mod:`.qc_log`,
+- **Pipeline primitives** — :mod:`.task_factory`, :mod:`.qc_log`, :mod:`.review`,
   :mod:`.step_toggle`.
 - **Data-structure utilities** — :mod:`.hierarchy_utils`.
 - **Homeless shared primitives** — :mod:`.color` (``Color``/``ColorPair``/

@@ -246,11 +246,12 @@ class _Fbx2Gltf:
             logger.warning("FBX2glTF install failed: %s", exc)
             return None
 
-    def _converter_input(self, src: str, store: Any) -> str:
+    def _converter_input(self, src: str, store: Any, hidden: bool) -> str:
         """The FBX that FBX2glTF reads: *src*, or its copy in *store* without
         the sounds it crashes on (:meth:`FbxMedia.drop_sounds`), each light
         named apart from the others, which it would merge
-        (:meth:`FbxMedia.name_lights`), and every grayscale embed expanded
+        (:meth:`FbxMedia.name_lights`), what rests *hidden*, of which it reads
+        nothing, shown, and every grayscale embed expanded
         (:meth:`FbxMedia.expand_grayscale`).
 
         A failure costs a warning, never the conversion: the file converts as
@@ -280,6 +281,12 @@ class _Fbx2Gltf:
                 "The FBX's lights not named apart (%s): FBX2glTF takes two lights of one name and type for one.",
                 exc,
             )
+        shown = store.path(extension=".fbx")
+        try:
+            if hidden and FbxMedia._surgery._show_hidden(src, shown):
+                src = shown
+        except Exception as exc:  # noqa: BLE001 -- the conversion still runs
+            logger.warning("The FBX's hidden objects not shown (%s): FBX2glTF makes an empty node of each.", exc)
         copy = store.path(extension=".fbx")
         try:
             outcome = FbxMedia.expand_grayscale(src, copy)
@@ -396,6 +403,15 @@ class _Fbx2Gltf:
                 own_materials = self._mc._fbx_materials._read_statements(fbx)
             except Exception as exc:  # noqa: BLE001 -- the pass parses it then
                 logger.debug("FBX materials not read with the curves: %s", exc)
+        # Whether an object rests hidden, of which the converter reads nothing, and when the file
+        # shows it, off the same parse: shown to the converter, that alone hides it.
+        hidden, own_curves = False, []
+        if fbx is not None:
+            try:
+                own_curves = self._mc._visibility.fbx_curves(fbx)
+                hidden = not all(map(fbx._shown, fbx.user_properties("Visibility")))
+            except Exception as exc:  # noqa: BLE001 -- the hidden objects, not the file
+                logger.warning("When the FBX shows its objects was not read, so those hidden at rest are left out: %s", exc)
         # The LOD groups' switch heights, off the same parse: a few floats.
         lod_heights = None
         if fbx is not None and fbx.roots:
@@ -458,7 +474,7 @@ class _Fbx2Gltf:
         # DCC side -- the take, the node count -- while the passes are ours.
         started = perf_counter()
         try:
-            cmd[cmd.index("-i") + 1] = self._converter_input(src_abs, staged)
+            cmd[cmd.index("-i") + 1] = self._converter_input(src_abs, staged, hidden)
             logger.debug("FBX2glTF: %s", shlex.join(cmd))
             try:
                 result = subprocess.run(
@@ -595,6 +611,7 @@ class _Fbx2Gltf:
                     src_abs,
                     take_spans=take_spans,
                     effect_offsets=effect_offsets,
+                    own_curves=own_curves,
                     own_materials=own_materials,
                     lod_heights=lod_heights,
                     sidecar=sidecar,

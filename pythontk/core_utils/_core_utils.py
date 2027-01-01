@@ -4,6 +4,7 @@ import contextlib
 import functools
 import inspect
 import logging
+import sys
 import collections.abc
 from typing import Any, Callable, Tuple, Union
 from concurrent.futures import ThreadPoolExecutor
@@ -287,6 +288,29 @@ class CoreUtils(HelpMixin):
             (logger or logging.getLogger(__name__)).warning(
                 f"{what} not fully restored: {e}"
             )
+
+    @staticmethod
+    @contextlib.contextmanager
+    def deep_calls(most: int = 200_000):
+        """Let calls nest *most* deep for the block, where Python stops them near 1,000.
+
+        For work that calls itself once a level of data someone else made (a scene's
+        hierarchy, a node tree), which is as deep as it is::
+
+            with CoreUtils.deep_calls():
+                land(scene)
+
+        The limit it found is put back; one already higher stays. Before Python 3.12 a call
+        that nests through C (a ``key=`` function, a ``__getattr__``) takes the process down
+        at some thousands deep, where the limit would have raised: there, only for calls
+        Python makes itself.
+        """
+        before = sys.getrecursionlimit()
+        sys.setrecursionlimit(max(before, most))
+        try:
+            yield
+        finally:
+            sys.setrecursionlimit(before)
 
     CYCLEDICT = {}
 

@@ -1340,19 +1340,19 @@ class StrTest(BaseTestCase):
 
         Bug: any token that merely COMPILED as a regex (i.e. every plain
         string) was substituted out globally, so stripping '_LOC' turned
-        'ITA_LOCKHANDLE' into 'ITAKHANDLE' -- mayatk's
+        'DOOR_LOCKHANDLE' into 'DOORKHANDLE' -- mayatk's
         create_locator_at_object renamed the object mid-name.
         Fixed: 2026-08-25
         """
         affixes = ("_GRP", "_LOC", "_GEO")
         # Mid-name occurrences are left alone.
         self.assertEqual(
-            StrUtils.format_suffix("ITA_LOCKHANDLE", "", affixes),
-            "ITA_LOCKHANDLE",
+            StrUtils.format_suffix("DOOR_LOCKHANDLE", "", affixes),
+            "DOOR_LOCKHANDLE",
         )
         self.assertEqual(
-            StrUtils.format_suffix("ITA_LOCKHANDLE_GEO", "_LOC", affixes),
-            "ITA_LOCKHANDLE_LOC",
+            StrUtils.format_suffix("DOOR_LOCKHANDLE_GEO", "_LOC", affixes),
+            "DOOR_LOCKHANDLE_LOC",
         )
         # A real trailing affix still comes off, repeatedly and in list order.
         self.assertEqual(StrUtils.format_suffix("pCube_LOC", "", affixes), "pCube")

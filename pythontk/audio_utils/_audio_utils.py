@@ -4,6 +4,7 @@ import glob
 import hashlib
 import array as _array
 import os
+import re
 import struct
 import subprocess
 import wave as _wave
@@ -46,6 +47,26 @@ class AudioUtils(HelpMixin):
         ".m4a": "audio/mp4",
         ".flac": "audio/flac",
     }
+
+    #: What the attribute is called that switches a track on and off, before the track's id.
+    TRACK_SWITCH = "audio_clip_"
+    #: The attributes by which a scene's ``audio`` node says it was made for our own tools: the
+    #: track it plays (its first sounding), and what mixed the tracks into the one it holds.
+    #: One with neither is a sound a person placed.
+    NODE_TRACK, NODE_MIX = "audio_node_source", "audio_composite_owner"
+
+    @staticmethod
+    def track_id(name: str) -> str:
+        """*name* as a sound's track is called: lower case, a run of anything but letters
+        and digits one underscore, none at its ends, and ``t_`` before a leading digit.
+
+        Raises:
+            ValueError: *name* holds no letter or digit.
+        """
+        held = re.sub(r"[^a-z0-9]+", "_", name.lower()).strip("_")
+        if not held:
+            raise ValueError(f"cannot normalize {name!r} to a valid track_id")
+        return f"t_{held}" if held[0].isdigit() else held
 
     @classmethod
     def resolve_ffmpeg(

@@ -562,7 +562,7 @@ class TestEndControl(unittest.TestCase):
         _close(self, end[0:12], frame[0:12], 1e-12)  # aligned with the joint
         # centered on the head's geometry in that frame
         _world_m, inverse = _world()
-        to_frame = _mul(inverse, ArticulationPlan._inverse(frame))
+        to_frame = _mul(inverse, ptk.MathUtils.flat_matrix_inverse(frame))
         local = [_apply(q, to_frame) for s in placed[5]["shells"] for q in s]
         centre = [
             0.5 * (min(p[i] for p in local) + max(p[i] for p in local))

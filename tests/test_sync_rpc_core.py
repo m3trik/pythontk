@@ -49,7 +49,7 @@ class TestStagedCoresInSync(unittest.TestCase):
             self.skipTest("no consumer packages checked out")
 
     def test_every_payload_carries_the_current_core(self):
-        drift = self.stager.out_of_sync()
+        drift = self.stager.core().out_of_sync()
         self.assertEqual(
             [str(p) for p in drift],
             [],

@@ -68,6 +68,27 @@ class TestLookSheet(unittest.TestCase):
         self.assertGreater(left[0], left[2])  # brighter: red
         self.assertGreater(right[2], right[0])  # darker: blue
 
+    def test_a_pixel_that_is_no_number_shows_in_the_difference(self):
+        ours = self.ref.copy()
+        ours[10, 20] = np.nan
+        diff = np.asarray(LookSheet().difference(ours, self.ref))
+        self.assertEqual(tuple(diff[10, 20]), LookSheet.NO_NUMBER)
+
+    def test_a_region_that_was_not_measured_says_so_and_never_looks_good(self):
+        """A wall with a pixel of no number had its columns at x1.00, in green."""
+        corners = {"quad": [[0, 0], [1, 0], [1, 1], [0, 1]]}
+        target = LookTarget(self.target.reference, [LookRegion("wall", "quad", corners)])
+        torn = self.ref.copy()
+        torn[10, 20] = np.nan
+
+        def shows(ours, color):
+            row = LookSheet(width=600).region_row(ours, self.ref, target, "wall", LookScore(ours, self.ref, target))
+            return (np.asarray(row)[:20] == color).all(axis=2).any()
+
+        self.assertTrue(shows(self.ref, LookSheet.GOOD))
+        self.assertFalse(shows(torn, LookSheet.GOOD))
+        self.assertTrue(shows(torn, LookSheet.BAD))
+
     def test_regions_can_be_chosen(self):
         sheet = LookSheet(width=600)
         sheet.render(self.ours, self.ref, self.target, regions=["band"])

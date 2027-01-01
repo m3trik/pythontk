@@ -4,7 +4,7 @@
 
 For a GUI app a script drives (RizomUV ``-cfi``, Marmoset Toolbag ``-run``):
 :meth:`AppLauncher.run` with ``hidden=True``; for one the caller drives through a
-channel of its own while it runs (a GUI Maya's command port):
+channel of its own while it runs (a file queue, a port):
 :meth:`AppLauncher.launch` with ``hidden=True``. Windows only. The child is created
 on a private desktop of this window station -- the user's own monitors, so the
 app opens, and saves, its windows exactly where it always does (measured: a Qt
@@ -29,13 +29,20 @@ and saves them, and its next normal launch opens small in a corner.
 Its windows are where ``EnumWindows`` (the caller's desktop) never looks, so
 :meth:`AppLauncher.get_window_titles` reads the private desktop too.
 
+:meth:`AppLauncher.hide_all` holds a whole block to this, whatever starts the
+program: for code that presses a tool's real buttons with no person there.
+
 One job of :class:`AppLauncher`, composed in ``_app_launcher.py``.
 """
 
 import logging
 import os
 import subprocess
+import sys
 import threading
+import time
+from contextlib import contextmanager
+from typing import Iterator, List, Optional
 
 logger = logging.getLogger(__name__)
 
@@ -95,17 +102,36 @@ if os.name == "nt":
     )
     _kernel32.AssignProcessToJobObject.argtypes = (_wt.HANDLE, _wt.HANDLE)
     _kernel32.TerminateProcess.argtypes = (_wt.HANDLE, _wt.UINT)
+    _kernel32.GetExitCodeProcess.argtypes = (_wt.HANDLE, _wt.LPDWORD)
+    _kernel32.WaitForSingleObject.argtypes = (_wt.HANDLE, _wt.DWORD)
     _kernel32.ResumeThread.argtypes = (_wt.HANDLE,)
     _kernel32.CloseHandle.argtypes = (_wt.HANDLE,)
+    _kernel32.OpenProcess.restype = _wt.HANDLE
+    _kernel32.OpenProcess.argtypes = (_wt.DWORD, _wt.BOOL, _wt.DWORD)
+    _kernel32.IsProcessInJob.argtypes = (_wt.HANDLE, _wt.HANDLE, _wt.LPBOOL)
     _user32.EnumDesktopWindows.argtypes = (_wt.HANDLE, ctypes.c_void_p, _wt.LPARAM)
+    _user32.GetThreadDesktop.restype = _wt.HANDLE
+    _user32.GetThreadDesktop.argtypes = (_wt.DWORD,)
+    _user32.GetUserObjectInformationW.argtypes = (
+        _wt.HANDLE,
+        ctypes.c_int,
+        ctypes.c_void_p,
+        _wt.DWORD,
+        ctypes.c_void_p,
+    )
 
-    _GENERIC_ALL = 0x10000000
+    #: What a hidden program does on the desktop: windows, menus and hooks, read and
+    #: written. Every right (``GENERIC_ALL``) holds the input journals and the switch
+    #: to it too, which Windows leaves out of the ones a logon with no screen (SSH)
+    #: gives: there a hidden program could not start one of its own.
+    _DESKTOP_ACCESS = 0x0001 | 0x0002 | 0x0004 | 0x0008 | 0x0040 | 0x0080
     _JOB_LIST = 0x2000D  # PROC_THREAD_ATTRIBUTE_JOB_LIST
     _HANDLE_LIST = 0x20002  # PROC_THREAD_ATTRIBUTE_HANDLE_LIST
     _STARTF_USESTDHANDLES = 0x100
     _CREATE_SUSPENDED = 0x4
     _CREATE_UNICODE_ENVIRONMENT = 0x400
     _EXTENDED_STARTUPINFO_PRESENT = 0x80000
+    _STILL_ACTIVE = 259  # what GetExitCodeProcess says of a process still running
 
     class _StartupInfo(ctypes.Structure):
         _fields_ = [
@@ -146,9 +172,9 @@ if os.name == "nt":
         with _lock:
             if _desktop_handle is None:
                 handle = _user32.OpenDesktopW(
-                    _DESKTOP_NAME, 0, False, _GENERIC_ALL
+                    _DESKTOP_NAME, 0, False, _DESKTOP_ACCESS
                 ) or _user32.CreateDesktopW(
-                    _DESKTOP_NAME, None, None, 0, _GENERIC_ALL, None
+                    _DESKTOP_NAME, None, None, 0, _DESKTOP_ACCESS, None
                 )
                 if not handle:
                     raise ctypes.WinError(ctypes.get_last_error())
@@ -190,9 +216,20 @@ if os.name == "nt":
         The job -- the child and everything it started -- ends once the child is
         seen to exit (``poll``, ``wait``), on ``kill`` / ``terminate``, on leaving
         a ``with`` block, and with this process.
+
+        The child has exited once it has an exit code. Windows signals the process
+        itself, which is what ``Popen`` waits for, only when the last of it is torn
+        down: a whole Maya that had ended, its code set, was held there by one
+        kernel thread for 1 to 230 s more (measured), with nothing left to run.
         """
 
         _job = None
+
+        #: Seconds :meth:`wait` sleeps on the process between looks at its code.
+        _EXIT_LOOK = 0.25
+        #: Seconds :meth:`wait` gives a process with an exit code to be gone, so what it
+        #: held (its working folder) is let go on every end but a held one.
+        _EXIT_GRACE = 2.0
 
         def _execute_child(
             self,
@@ -219,7 +256,9 @@ if os.name == "nt":
             if shell:
                 raise ValueError("A hidden run starts the app itself, not a shell.")
             if not isinstance(args, str):
-                args = subprocess.list2cmdline(args)
+                given = [args] if isinstance(args, os.PathLike) else args
+                args = subprocess.list2cmdline(given)
+            executable = None if executable is None else os.fsdecode(executable)
             info = _StartupInfoEx()
             si = info.StartupInfo
             if startupinfo is not None:
@@ -295,6 +334,8 @@ if os.name == "nt":
             self._child_created = True
             self._handle = subprocess.Handle(pi.hProcess)
             self.pid = pi.dwProcessId
+            AppLauncher.share_cores(self.pid)
+            _HiddenMixin._record(self)
 
         def _end_tree(self) -> None:
             from pythontk.core_utils.app_launcher._app_launcher import AppLauncher
@@ -304,16 +345,41 @@ if os.name == "nt":
             if job:
                 AppLauncher._end_job(job)
 
+        def holds(self, pid: int) -> bool:
+            """Whether process *pid* is in this child's job: it, or one it started."""
+            process = self._job and _kernel32.OpenProcess(0x1000, False, pid)  # to query
+            if not process:
+                return False
+            inside = _wt.BOOL()
+            _kernel32.IsProcessInJob(process, self._job, ctypes.byref(inside))
+            _kernel32.CloseHandle(process)
+            return bool(inside)
+
         def poll(self):
             code = super().poll()
+            if code is None:
+                found = _wt.DWORD(_STILL_ACTIVE)
+                _kernel32.GetExitCodeProcess(int(self._handle), ctypes.byref(found))
+                if found.value != _STILL_ACTIVE:
+                    code = self.returncode = found.value
             if code is not None:
                 self._end_tree()
             return code
 
         def wait(self, timeout=None):
-            code = super().wait(timeout)
-            self._end_tree()
-            return code
+            deadline = None if timeout is None else time.monotonic() + timeout
+            while self.poll() is None:
+                step = self._EXIT_LOOK
+                if deadline is not None:
+                    step = min(step, deadline - time.monotonic())
+                    if step <= 0:
+                        raise subprocess.TimeoutExpired(self.args, timeout)
+                try:
+                    super().wait(step)  # wakes at once on the usual, signaled exit
+                except subprocess.TimeoutExpired:
+                    pass
+            _kernel32.WaitForSingleObject(int(self._handle), int(self._EXIT_GRACE * 1000))
+            return self.returncode
 
         def kill(self):
             """End the child and everything it started."""
@@ -327,6 +393,33 @@ if os.name == "nt":
                 return super().__exit__(*exc_info)
             finally:
                 self._end_tree()
+
+    class _Unseen(_HiddenPopen):
+        """``subprocess.Popen`` while a :meth:`_HiddenMixin.hide_all` block stands. One
+        class for them all: code that binds the name inside a block keeps it, and once
+        none stands it starts a program as the plain class does."""
+
+        def __init__(self, args, *rest, **kwargs):
+            _HiddenMixin._refuse_opener(kwargs.get("executable") or args)
+            super().__init__(args, *rest, **kwargs)
+
+        def _execute_child(self, *args):
+            stands = _HiddenMixin.hides_all()
+            (super() if stands else super(_HiddenPopen, self))._execute_child(*args)
+
+else:
+
+    class _Unseen(subprocess.Popen):
+        """The same where a program is hidden by giving it no display to open on."""
+
+        def __init__(self, args, *rest, env=None, **kwargs):
+            if _HiddenMixin.hides_all():
+                _HiddenMixin._refuse_opener(kwargs.get("executable") or args)
+                env = dict(os.environ if env is None else env)
+                for name in ("DISPLAY", "WAYLAND_DISPLAY"):
+                    env.pop(name, None)
+            super().__init__(args, *rest, env=env, **kwargs)
+            _HiddenMixin._record(self)
 
 
 class _HiddenMixin:
@@ -345,6 +438,115 @@ class _HiddenMixin:
             True on Windows.
         """
         return os.name == "nt"
+
+    @staticmethod
+    def on_hidden_desktop() -> bool:
+        """Whether this thread's windows open on the private desktop, where no
+        one sees them: a process a hidden run or launch started. False elsewhere
+        than Windows, and wherever it cannot be told."""
+        if os.name != "nt":
+            return False
+        name = ctypes.create_unicode_buffer(256)
+        here = _user32.GetThreadDesktop(_kernel32.GetCurrentThreadId())
+        read = here and _user32.GetUserObjectInformationW(
+            here, 2, name, ctypes.sizeof(name), None  # UOI_NAME
+        )
+        return bool(read) and name.value == _DESKTOP_NAME
+
+    #: Programs that only pass a path on to the file manager the desktop runs:
+    #: started hidden, they still open its window in front of the user.
+    _OPENERS = ("explorer", "xdg-open", "gio", "dbus-send")
+
+    @staticmethod
+    def _refuse_opener(args) -> None:
+        """Raise ``OSError`` when *args*, a command or its program, starts one of
+        :attr:`_OPENERS` while a :meth:`hide_all` block stands."""
+        if isinstance(args, (str, bytes)):
+            first = os.fsdecode(args).split()[:1]
+        else:
+            first = [args] if isinstance(args, os.PathLike) else list(args)[:1]
+        name = os.path.basename(os.fsdecode(first[0])).strip('"').lower() if first else ""
+        if _HiddenMixin.hides_all() and name.partition(".exe")[0] in _HiddenMixin._OPENERS:
+            raise OSError(f"{name} opens a window of the desktop's own (hide_all)")
+
+    #: What the :meth:`hide_all` block that stands has started, None without one.
+    _unseen: Optional[List[subprocess.Popen]] = None
+
+    @staticmethod
+    def _record(process) -> None:
+        """Count *process* as started by the block that stands, if one does: one
+        launched ``hidden=True`` is its own too."""
+        if _HiddenMixin._unseen is not None:
+            _HiddenMixin._unseen.append(process)
+
+    @staticmethod
+    def hides_all() -> bool:
+        """Whether a :meth:`hide_all` block stands: what starts a program on the
+        user's desktop by another road than ``subprocess`` (an administrator's
+        consent prompt) asks this first, and refuses."""
+        return _HiddenMixin._unseen is not None
+
+    @staticmethod
+    def started_unseen(pid: int) -> bool:
+        """Whether *pid* is a program the :meth:`hide_all` block that stands started
+        and that still runs, or one such a program started. Any other is the user's."""
+        from pythontk.core_utils.app_launcher._app_launcher import AppLauncher
+
+        # One seen to exit is left out: its pid may be anyone's since.
+        for process in _HiddenMixin._unseen or ():
+            if process.returncode is None:
+                if pid == process.pid:
+                    return True
+                if os.name == "nt":
+                    if process.holds(pid):
+                        return True
+                elif pid in AppLauncher.process_tree(process.pid):
+                    return True
+        return False
+
+    @staticmethod
+    @contextmanager
+    def hide_all() -> Iterator[None]:
+        """Every program this process starts in the block opens where no one sees it.
+
+        ``subprocess.Popen`` itself is stood in for, so a launch that never asked
+        to be hidden, here or in a library, is held to it too. On Windows the
+        program opens on the private desktop and ends with this process, as under
+        ``launch(hidden=True)``, and one started through a shell raises
+        ``ValueError``; on Linux it is given no display to open on. A file
+        manager raises ``OSError``: the desktop's own would open the window. So do
+        ``os.system`` and ``os.spawn*``, which go by another road, and a shortcut on
+        the user's desktop or in their start menu.
+        :meth:`AppLauncher.close_process` closes only what the block started.
+
+        Not held to it: ``multiprocessing``, ``os.posix_spawn`` and a class made from
+        ``Popen`` before the block.
+
+        Raises:
+            OSError: This platform cannot hide a program (macOS), or Windows
+                refused the private desktop. Nothing is started unseen then, so
+                the block does not run.
+        """
+        if os.name == "nt":
+            _desktop()
+        elif not sys.platform.startswith("linux"):
+            raise OSError(f"a program cannot be hidden on {sys.platform}")
+
+        def refused(*args, **kwargs):
+            raise OSError("a program started without subprocess would show (hide_all)")
+
+        standing, popen = _HiddenMixin._unseen, subprocess.Popen
+        roads = {n: getattr(os, n) for n in dir(os) if n in ("system", "startfile") or n[:5] == "spawn"}
+        _HiddenMixin._unseen = [] if standing is None else standing
+        subprocess.Popen = _Unseen
+        for name in roads:
+            setattr(os, name, refused)
+        try:
+            yield
+        finally:
+            subprocess.Popen, _HiddenMixin._unseen = popen, standing
+            for name, road in roads.items():
+                setattr(os, name, road)
 
     @staticmethod
     def _enum_hidden_windows(callback) -> None:
@@ -369,30 +571,22 @@ class _HiddenMixin:
     _HIDDEN_EXIT_POLL = 0.25
 
     @staticmethod
-    def _run_hidden(cmd, timeout=None, capture_output=False, **kwargs):
+    def _run_hidden(cmd, timeout=None, **kwargs):
         """``subprocess.run`` over the hidden ``Popen`` (the stdlib's takes no
         class): the same result and ``TimeoutExpired``, and the child's tree
-        ended on every way out.
+        ended on every way out. It takes no pipe: its output goes to a file
+        (:meth:`_run_captured`), which nothing has to close first.
 
-        It waits in short steps, not for end of file: a helper the app started
-        inherits its output pipe and can hold it open after the app exits.
-        Seeing the exit ends the job (``poll``), the helper with it, and the
-        pipe closes -- where a plain run waits on it until the timeout.
-
-        Each step is also a checkpoint of the ambient
+        It waits in short steps, and each is a checkpoint of the ambient
         :class:`~pythontk.CancelScope`: an app waiting on a dialog no one can
         see would otherwise hold its caller for the whole timeout, so a cancel
         (an Esc hold under a ``@Cancelable`` slot) ends the tree and raises
         :class:`~pythontk.OperationCancelled`. An app already gone is not
         canceled: its run completed.
         """
-        import time
-
         from pythontk.core_utils.app_launcher._app_launcher import AppLauncher
         from pythontk.core_utils.cancel_scope import CancelScope
 
-        if capture_output:
-            kwargs["stdout"] = kwargs["stderr"] = subprocess.PIPE
         deadline = None if timeout is None else time.monotonic() + timeout
         with _HiddenPopen(cmd, **kwargs) as process:
             try:
@@ -401,24 +595,16 @@ class _HiddenMixin:
                     if deadline is not None:
                         step = max(0.0, min(step, deadline - time.monotonic()))
                     try:
-                        stdout, stderr = process.communicate(timeout=step)
+                        process.wait(timeout=step)
                         break
                     except subprocess.TimeoutExpired:
-                        # The app gone: its job ends (poll), and its output is
-                        # the next step's to collect.
                         if process.poll() is None and not CancelScope.proceed():
                             raise AppLauncher._cancelled(process.args) from None
                         if deadline is not None and time.monotonic() >= deadline:
                             raise subprocess.TimeoutExpired(
                                 process.args, timeout
                             ) from None
-            except subprocess.TimeoutExpired as error:
-                process.kill()
-                error.stdout, error.stderr = process.communicate()
-                raise
             except BaseException:
                 process.kill()
                 raise
-            return subprocess.CompletedProcess(
-                process.args, process.poll(), stdout, stderr
-            )
+            return subprocess.CompletedProcess(process.args, process.poll())

@@ -392,7 +392,7 @@ class FbxMedia(_FbxMediaInternal):
         return cls._embedded.embed(src, dst, files=files)
 
     @classmethod
-    def record(cls, path: str, key: str) -> Optional[Any]:
+    def record(cls, path: str, key: str, placed: bool = False) -> Optional[Any]:
         """The scene record *key* the FBX carries, as a reader applies it.
 
         Read off the file's ``data_export`` carriers: the scene's own (at the
@@ -400,10 +400,16 @@ class FbxMedia(_FbxMediaInternal):
         :meth:`reader_records` takes (whole here, not narrowed to the nodes
         the file carries). ``None`` when no carrier holds one.
 
+        Parameters:
+            path: The FBX.
+            key: The record's.
+            placed: Whether each entry says where its object stands in the file too
+                (``RecordIds.placed``).
+
         Raises:
             ValueError: *path* is not a binary FBX this reader can parse.
         """
-        return cls._records.record(path, key)
+        return cls._records.record(path, key, placed)
 
     @classmethod
     def records(cls, path: str, keys: Optional[Iterable[str]] = None) -> Dict[str, Any]:
@@ -438,7 +444,8 @@ class FbxMedia(_FbxMediaInternal):
         The copy a reader applies (:meth:`record`) is rewritten, as JSON, in
         the carrier that holds it; *files* go in as :meth:`embed` puts them.
         One pass, so a record that starts naming a file is never written
-        without it.
+        without it, and every record's ids are drawn anew
+        (:meth:`state_records`).
 
         Parameters:
             src: The FBX to read.
@@ -534,9 +541,50 @@ class FbxMedia(_FbxMediaInternal):
         return cls._records.set_note(src, note, dst)
 
     @classmethod
+    def state_records(
+        cls,
+        src: str,
+        records: Mapping[str, str],
+        dst: Optional[str] = None,
+        place: Optional[Mapping[str, Sequence[float]]] = None,
+    ) -> bool:
+        """State *records* in the FBX a host wrote, and none besides.
+
+        They go on the scene's own carrier (``SceneStoreBase.is_scene_carrier``), made
+        at the root of a file with none; every record a carrier holds beside them goes,
+        a module's too, and a carrier left with nothing. A host's scene keeps what a
+        tool stored and is never written for an export, so the file is where the
+        records of that write are stated.
+
+        Each entry that says where its object is then points at it by an id the object's
+        own node carries, new with every write (:class:`RecordIds`); one the file does
+        not have gets none, and is said.
+
+        An ASCII file is written the same way, but holds no ids, and that is said. One
+        of FBX 2010 or older in binary is left as it is, and said.
+
+        Parameters:
+            src: The FBX to read.
+            records: ``{key: text}``, each as its carrier holds it
+                (``ExportSnapshot.compose``).
+            dst: Where to write; ``None`` rewrites *src* in place. Nothing is written
+                where nothing changes.
+            place: The ``Lcl`` channels a made carrier stands by, as the host writes a
+                node at its scene's origin; by default there with no turn and no scale.
+
+        Returns:
+            Whether the file states them.
+
+        Raises:
+            ValueError: *src* is an FBX this writer cannot re-emit.
+        """
+        return cls._records.state_records(src, records, dst, place)
+
+    @classmethod
     def drop_records(cls, src: str, dst: Optional[str] = None) -> List[str]:
         """Take the scene's records out of the FBX: every ``data_export``
-        carrier with what it alone owns, and the embedded files no texture
+        carrier with what it alone owns, the ids its records point at objects
+        by, and the embedded files no texture
         samples, which only a record names. The note, where the file holds
         one, then names no record and says they were left out
         (``HandoffRecord.plain``). A carrier with content under it stays, its
@@ -556,6 +604,34 @@ class FbxMedia(_FbxMediaInternal):
             ValueError: *src* is a binary FBX this writer cannot re-emit.
         """
         return cls._records.drop_records(src, dst)
+
+    @classmethod
+    def drop_private(cls, src: str, dst: Optional[str] = None) -> List[str]:
+        """Take what is private to the scene out of the FBX: every node named as
+        a host's private carrier (``SceneStoreBase.is_carrier``), with what it
+        alone owns. No host writes its own -- it is no object there -- but an
+        object can bear the name: an older Blender file's, or one an import of
+        such a file left. One with content under it stays, its properties gone.
+        So does the folder an older lightmap bake kept on each object's marker,
+        which a write does not take off a referenced object: the marker stays.
+
+        Run by each host on every FBX it writes; the name is looked for in the
+        file's bytes first, so a file without one is never parsed.
+
+        Parameters:
+            src: The FBX to read.
+            dst: Where to write; ``None`` rewrites *src* in place.
+
+        Returns:
+            The keys of the properties dropped, sorted (``lightmapInfo.dir``
+            for a marker's folder). A file with nothing private
+            is not written at all; nor is an ASCII one or one of FBX 2010 or
+            older, which this writer cannot re-emit: a warning names it.
+
+        Raises:
+            ValueError: *src* is a binary FBX this writer cannot re-emit.
+        """
+        return cls._records.drop_private(src, dst)
 
     @classmethod
     def split_pivot_instances(
@@ -642,7 +718,9 @@ class FbxMedia(_FbxMediaInternal):
         return cls._stated.state_materials(src, dst)
 
     @classmethod
-    def state_presence(cls, src: str, dst: Optional[str] = None) -> Dict[str, Any]:
+    def state_presence(
+        cls, src: str, dst: Optional[str] = None, logger: Any = None
+    ) -> Dict[str, Any]:
         """Write each object's presence, as the ``render_effects`` record states
         it, onto its own ``Visibility``, take by take.
 
@@ -660,20 +738,25 @@ class FbxMedia(_FbxMediaInternal):
         A switch is written stepped, on whole frames, with a key at each end
         of the take; in every take once one hides the object, so none plays
         another's. An object no take hides gains nothing. A post-write pass:
-        the scene is not touched.
+        the scene is not touched. Each host runs it on every FBX it writes; the
+        record is looked for in the file's bytes first, so a file without one is
+        never parsed.
 
         Parameters:
             src: The FBX to read.
             dst: Where to write; ``None`` rewrites *src* in place.
+            logger: Given, where a file that cannot be stated is warned, nothing
+                raised: a host's step, its file already written.
 
         Returns:
             ``{"models": [name, ...]}`` -- the objects whose ``Visibility``
             changed. With none the file is not written at all.
 
         Raises:
-            ValueError: *src* is not a binary FBX this writer can re-emit.
+            ValueError: *src* holds the record and is not a binary FBX this
+                writer can re-emit, with no *logger*.
         """
-        return cls._stated.state_presence(src, dst)
+        return cls._stated.state_presence(src, dst, logger)
 
     @classmethod
     def plain_copy(
@@ -842,13 +925,13 @@ class FbxMedia(_FbxMediaInternal):
 
     @classmethod
     def drop_redundant_properties(
-        cls, src: str, markers: Iterable[str] = (), dst: Optional[str] = None
+        cls, src: str, markers: Iterable[str] = (), dst: Optional[str] = None, marks: Iterable[str] = ()
     ) -> Dict[str, int]:
         """Remove the user properties a delivered FBX carries that state
         nothing its records do not.
 
         Two kinds, both the export's own: each of *markers* on every model --
-        a per-object property a record restates whole (the lightmap bake's
+        a property a record restates whole (the lightmap bake's
         ``lightmapInfo`` repeats its ``lightmaps`` entry) -- and every
         empty string on a ``data_export`` carrier, a record cleared in the
         scene whose attribute the FBX writer still ships as a channel holding
@@ -859,15 +942,17 @@ class FbxMedia(_FbxMediaInternal):
             src: The FBX to read.
             markers: The user-property names to drop from every model.
             dst: Where to write; ``None`` rewrites *src* in place.
+            marks: Those to drop from everything the file holds, a material or a
+                mesh as a model: a host's own notes on what it wrote it from.
 
         Returns:
-            ``{"markers", "empty"}`` -- how many of each went. When none
+            ``{"markers", "empty"}`` -- how many of each went, *marks* with the first. When none
             qualifies the file is not written at all.
 
         Raises:
             ValueError: *src* is not a binary FBX this writer can re-emit.
         """
-        return cls._records.drop_redundant_properties(src, markers, dst)
+        return cls._records.drop_redundant_properties(src, markers, dst, marks)
 
     @classmethod
     def lod_heights(cls, fbx: Any) -> Dict[str, List[float]]:
@@ -1581,7 +1666,8 @@ class FbxMedia(_FbxMediaInternal):
         Models by leaf name, and :meth:`RigMachinery.select` decides with THIS
         file's own facts as the net -- a named node whose subtree holds a mesh
         or other content, an influence of a skin that survives, a carrier of
-        in-band data (a scene record's channel) or an object this writer
+        in-band data (a scene record's channel), a node such a record names
+        (a shadow's contact and source) or an object this writer
         does not own is refused, by name. Each Model that goes takes its whole
         subtree, its attribute, its curve geometry and that geometry's
         deformers, and every animation curve node and curve only it drove;

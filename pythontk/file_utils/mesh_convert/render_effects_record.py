@@ -92,14 +92,11 @@ class RenderEffectsTrack(SchemaSpec):
     TYPED = True
 
     node: str = _field(
-        help=(
-            "The node's name as its host names it, as its curves' 'target' "
-            "names it: a reader joins a node by it, the exact name first, then "
-            "the one node of its leaf (after the last ':'), a tie never guessed."
-        ),
+        help="The node's name as its host names it: a label.",
         required=True,
         example="SIGN",
     )
+    node_id: str = _field(help="The id the node carries in the file; absent: the file does not hold it.")
     highlight_color: _Colour = _field(
         help="The highlight's color at 1.0, linear RGB; absent for the default (white).",
         example=[0.1, 0.4, 1.0],
@@ -204,11 +201,18 @@ class RenderEffectsCurve(SchemaSpec):
         help=(
             "What it animates: a node, as its host names it, for a node "
             "channel; a material, as the delivered material is named, for a "
-            "material channel. Joined by name: the exact name first, then the "
-            "one of its leaf (after the last ':'), a tie never guessed."
+            "material channel. A material joins by its name (exactly, else the "
+            "one of its leaf after the last ':', a tie never guessed); a node by "
+            "'target_id', its name a label."
         ),
         required=True,
         example="DOOR",
+    )
+    target_id: str = _field(
+        help=(
+            "The id the node carries in the file, stated for a node channel "
+            "alone; absent: the file does not hold it."
+        ),
     )
     channel: str = _field(
         help=(

@@ -48,6 +48,8 @@ stores -- through the shared user-config root.
 """
 
 import os
+import re
+import sys
 import tempfile
 from contextlib import ExitStack, contextmanager
 from typing import Callable, Dict, Iterator, List, Optional, Tuple
@@ -72,8 +74,9 @@ class _TestSandboxInternal:
     #: What a child process reads for its temp dir (``tempfile`` checks these first).
     _TEMP_ENV = ("TMPDIR", "TEMP", "TMP")
     #: Names the root for a child, which nests its own inside it rather than
-    #: re-deriving it from :attr:`_TEMP_ENV` (see :meth:`TestSandbox.temp`).
-    _ROOT_ENV = "PYTHONTK_TEST_TEMP_ROOT"
+    #: re-deriving it from :attr:`_TEMP_ENV` (see :meth:`TestSandbox.temp`), and by
+    #: which any child knows it runs in a test (:meth:`running`).
+    ROOT_ENV_VAR = "PYTHONTK_TEST_TEMP_ROOT"
     #: The ecosystem temp root (``TempArtifacts.ROOT_ENV_VAR``) and per-user
     #: cache root (``UserConfig.CACHE_ROOT_ENV_VAR``), both pointed into the root.
     _STORE_ENV = ("PYTHONTK_TEMP_ROOT", "PYTHONTK_CACHE_ROOT")
@@ -205,7 +208,7 @@ class _TestSandboxInternal:
     @classmethod
     def _temp_snapshot(cls) -> Tuple[Optional[str], Dict[str, Optional[str]]]:
         """What :meth:`TestSandbox.temp` changes, read before it does."""
-        names = cls._TEMP_ENV + (cls._ROOT_ENV,) + cls._STORE_ENV
+        names = cls._TEMP_ENV + (cls.ROOT_ENV_VAR,) + cls._STORE_ENV
         return tempfile.tempdir, {name: os.environ.get(name) for name in names}
 
     @classmethod
@@ -312,13 +315,13 @@ class TestSandbox(_TestSandboxInternal):
         # is paid again by every path a suite builds inside it, and a mayatk
         # chunk's records ran past Windows' 260 one level deeper. In a child:
         # inside the parent's root, by name.
-        parent = os.environ.get(cls._ROOT_ENV) or None
+        parent = os.environ.get(cls.ROOT_ENV_VAR) or None
         if parent is None:
             parent = TempArtifacts.root()
         store = TempArtifacts(cls._ROOT_PREFIX, policy="session", dir=parent)
         root = store.dir_path()
         tempfile.tempdir = root
-        for name in cls._TEMP_ENV + (cls._ROOT_ENV, cls._STORE_ENV[0]):
+        for name in cls._TEMP_ENV + (cls.ROOT_ENV_VAR, cls._STORE_ENV[0]):
             cls._redirect_env(name, root)
         cls._redirect_env(cls._STORE_ENV[1], os.path.join(root, cls._CACHE_FOLDER))
         state["temp_store"] = store
@@ -520,6 +523,40 @@ class TestSandbox(_TestSandboxInternal):
 
         return TempArtifacts.sweep_scratch(folder, cls.SCRATCH_DAYS)
 
+    @staticmethod
+    def link_folder(link: str, target: str) -> Optional[Callable[[], None]]:
+        """Make *link* a second path of the folder *target*, for a test of one
+        file reached two ways: a junction on Windows, which needs no privilege,
+        a symbolic link elsewhere.
+
+        Returns:
+            What removes the link and never its target, for ``addCleanup`` (a
+            link already gone is no error), or ``None`` where this machine
+            makes neither: the test is then skipped.
+        """
+        link, target = os.path.normpath(link), os.path.normpath(target)
+        try:
+            if os.name == "nt":
+                import _winapi
+
+                _winapi.CreateJunction(target, link)
+            else:
+                os.symlink(target, link, target_is_directory=True)
+        except (ImportError, AttributeError, NotImplementedError, OSError):
+            return None
+
+        def remove() -> None:
+            if os.path.lexists(link):
+                (os.rmdir if os.name == "nt" else os.unlink)(link)
+
+        return remove
+
+    @classmethod
+    def running(cls) -> bool:
+        """Whether this process runs tests: under a sandbox's temp root, its own or a parent's,
+        or as a suite started by hand (``blender --python test_x.py``), whose command line names it."""
+        return bool(os.environ.get(cls.ROOT_ENV_VAR)) or any(re.fullmatch(r"test_\w+\.py", os.path.basename(arg)) for arg in sys.argv)
+
     @classmethod
     def is_active(cls) -> bool:
         """True while both guards are in place.
@@ -583,3 +620,26 @@ class TestSandbox(_TestSandboxInternal):
                 for var, value in saved.items():
                     cls._restore_env(var, value)
                 NamingConvention.reload()
+
+    @classmethod
+    @contextmanager
+    def tools(cls) -> Iterator[str]:
+        """Have :class:`AppInstaller` install into a throwaway dir for the block, its
+        additions to ``PATH`` taken back after. Yields the dir.
+
+        Opt-in, as :meth:`user_config` is: a suite that runs a real tool runs the one
+        the developer has.
+        """
+        from pythontk.core_utils.app_installer import AppInstaller
+        from pythontk.file_utils.temp_artifacts import TempArtifacts
+
+        names = (AppInstaller.TOOLS_DIR_ENV_VAR, "PATH")
+        saved = {name: os.environ.get(name) for name in names}
+        with TempArtifacts("ptk_tools", policy="scoped") as store:
+            cls._redirect_env(AppInstaller.TOOLS_DIR_ENV_VAR, store.dir_path())
+            cls._redirect_env("PATH", saved["PATH"])
+            try:
+                yield os.environ[AppInstaller.TOOLS_DIR_ENV_VAR]
+            finally:
+                for name, value in saved.items():
+                    cls._restore_env(name, value)

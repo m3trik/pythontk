@@ -26,6 +26,7 @@ from pythontk.core_utils.engines.lighting.look_match.target import (
     LookTarget,
 )
 from pythontk.img_utils._img_utils import ImgUtils
+from pythontk.img_utils.image_check import ImageCheck
 
 
 class LookSheet:
@@ -45,6 +46,8 @@ class LookSheet:
     CAPTION_BAND = 24
     REF_OUTLINE = (90, 200, 255)
     GOOD, BAD = (110, 200, 110), (230, 110, 100)
+    #: A pixel that is no number, in a difference.
+    NO_NUMBER = ImageCheck.NO_NUMBER
     BAR_COLORS = (
         (236, 160, 80),
         (110, 170, 230),
@@ -143,13 +146,16 @@ class LookSheet:
     def difference(self, ours: "np.ndarray", ref: "np.ndarray") -> "Image.Image":
         """Where *ours* is brighter or darker than *ref* (display frames of one
         size): the log2 display-luma ratio, red brighter, blue darker, +/-1
-        stop full scale -- the sheet's difference row, and a viewer's."""
+        stop full scale -- the sheet's difference row, and a viewer's where the
+        two do not show the same geometry (else ``ptk.ImageCheck``, which sees
+        color). A pixel that is no number is :attr:`NO_NUMBER`."""
         lo, lr = ImgUtils.luminance(ours), ImgUtils.luminance(ref)
         d = np.clip(np.log2((lo + 1 / 255) / (lr + 1 / 255)), -1.0, 1.0)
         rgb = np.zeros(d.shape + (3,), np.float32)
         rgb[..., 0] = np.clip(d, 0, 1)
         rgb[..., 2] = np.clip(-d, 0, 1)
         rgb[..., 1] = 0.12 * (1 - np.abs(d))
+        rgb[~np.isfinite(d)] = np.asarray(self.NO_NUMBER, np.float32) / 255
         return self._to_image(rgb)
 
     def _score_lines(self, results) -> List[Tuple[str, Tuple[int, int, int]]]:
@@ -175,6 +181,7 @@ class LookSheet:
         """One region close up: both sides, its scores, profile charts, its lights."""
         half = self.width // 2
         results = score.region(region.name) if score is not None else {}
+        unmeasured = score.unmeasured().get(region.name) if score is not None else None
         panels = []
         if (
             region.kind == "quad"
@@ -212,7 +219,8 @@ class LookSheet:
         draw = ImageDraw.Draw(row)
         draw.text((6, 3), region.name, fill=self.TEXT, font=self.font)
         cursor = 200
-        for text, color in self._score_lines(results):
+        lines = [(f"not measured: {unmeasured}", self.BAD)] if unmeasured else self._score_lines(results)
+        for text, color in lines:
             draw.text((cursor, 4), text, fill=color, font=self.small)
             cursor += int(draw.textlength(text, font=self.small)) + 18
         y = 22 + panel_h

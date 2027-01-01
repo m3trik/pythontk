@@ -192,6 +192,14 @@ class LightFactors(_LightFactorsInternal):
         return cls._host(host)["meters_per_unit"]
 
     @classmethod
+    def bare_scale(cls, host: str, light_type: str) -> float:
+        """How many times its value a normalized light of *host*'s *light_type* takes to be
+        one with normalize off at radius 0 (a sun's angle 0), where the renderer draws that; 0
+        where it draws nothing. No statement holds it, so a reader states the normalized one."""
+        factors = cls._host(host)["lights"][light_type]["factors"]
+        return float(next((factor.get("radius_0_scale", 0) for factor in factors if not factor["normalize"]), 0))
+
+    @classmethod
     def refusal(cls, host: str, light_type: str) -> Optional[str]:
         """What *host*'s light of *light_type* is, where the table refuses it
         (a light the statement does not hold); ``None`` otherwise."""
@@ -288,7 +296,7 @@ class LightFactors(_LightFactorsInternal):
                 units (else it is ignored); default 1.
             statement_type: Which of the types the light states (``states``:
                 an area light's shape); default its first.
-            radius: Its radius, where it has one: an entry whose radius 0
+            radius: Its radius, or a sun's angle, where it has one: an entry whose radius 0
                 draws otherwise (``radius_0``) is refused at 0 or unsaid.
 
         Returns:

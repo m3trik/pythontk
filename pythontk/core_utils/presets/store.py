@@ -143,11 +143,9 @@ class _PresetStoreInternal(object):
     @staticmethod
     def _read_json(path: Path) -> Dict[str, Any]:
         """Parse a small JSON sidecar; ``{}`` when missing, unreadable or not a dict."""
-        try:
-            with open(path, "r", encoding="utf-8") as fh:
-                data = json.load(fh)
-        except (OSError, ValueError):
-            return {}
+        from pythontk.file_utils._file_utils import FileUtils
+
+        data = FileUtils.read_json(path)
         return data if isinstance(data, dict) else {}
 
     @staticmethod
@@ -598,15 +596,7 @@ class PresetStore(_PresetStoreInternal):
         falls back to no-selection); :meth:`delete` / :meth:`rename` keep it
         consistent when *they* are the cause of the change.
         """
-        path = self._active_path
-        if not path.is_file():
-            return None
-        try:
-            with open(path, "r", encoding="utf-8") as fh:
-                data = json.load(fh)
-        except (OSError, ValueError):
-            return None
-        name = data.get("name") if isinstance(data, dict) else None
+        name = _PresetStoreInternal._read_json(self._active_path).get("name")
         if not (isinstance(name, str) and name):
             return None
         return PresetStore.sanitize_preset_name(name)

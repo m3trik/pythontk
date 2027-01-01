@@ -18,7 +18,9 @@ Run with:
 """
 
 import ast
+import io
 import os
+import struct
 import subprocess
 import sys
 import unittest
@@ -30,6 +32,8 @@ from PIL import Image
 
 from pythontk import (
     FileUtils,
+    ImageCheck,
+    ImageLimits,
     ImgUtils,
     MapFactory as TextureMapFactory,
     TempArtifacts,
@@ -1404,55 +1408,171 @@ class ImgTest(BaseTestCase):
         dark = Image.fromarray(np.full((2, 2), 200, dtype=np.uint16))
         self.assertEqual(ImgUtils.convert_i_to_l(dark).getpixel((0, 0)), 1)
 
-    # -------------------------------------------------------------------------
-    # Image Comparison Tests
-    # -------------------------------------------------------------------------
 
-    def test_are_identical_different(self):
-        """Test are_identical returns False for different images."""
-        self.assertFalse(ImgUtils.are_identical(self.im_h, self.im_n))
+class ReadValuesTest(unittest.TestCase):
+    """A picture as numbers: every depth at its own full scale, nothing dropped."""
 
-    def test_are_identical_same(self):
-        """Test are_identical returns True for same image."""
-        self.assertTrue(ImgUtils.are_identical(self.im_h, self.im_h))
+    def setUp(self):
+        self.dir = tempfile.mkdtemp(prefix="img_values_")
+        self.addCleanup(shutil.rmtree, self.dir, ignore_errors=True)
+        rng = np.random.default_rng(0)
+        self.deep = rng.integers(0, 65536, (5, 7, 4), dtype=np.uint16)
+        self.shallow = (self.deep >> 8).astype(np.uint8)
 
-    def test_are_identical_same_content(self):
-        """Test are_identical with identical content different objects."""
-        img1 = ImgUtils.create_image("RGB", (100, 100), (128, 128, 128))
-        img2 = ImgUtils.create_image("RGB", (100, 100), (128, 128, 128))
-        self.assertTrue(ImgUtils.are_identical(img1, img2))
+    def _file(self, name, array):
+        path = os.path.join(self.dir, name)
+        order = [2, 1, 0, 3][: array.shape[2]] if array.ndim == 3 else ...
+        self.assertTrue(ImgUtils.cv2_write(path, array[..., order] if array.ndim == 3 else array))
+        return path
 
-    def test_are_identical_different_sizes(self):
-        """Images of different sizes are not identical. Bug: only the region
-        they share was compared (``ImageChops.difference``), so a black 50x50
-        matched a black 100x100. Fixed: 2026-12-03"""
-        small = ImgUtils.create_image("RGB", (50, 50), (0, 0, 0))
-        large = ImgUtils.create_image("RGB", (100, 100), (0, 0, 0))
-        self.assertFalse(ImgUtils.are_identical(small, large))
+    def test_an_array_reads_at_its_types_full_scale(self):
+        for array, full in ((self.shallow, 255), (self.deep, 65535), (np.full((2, 2), True), 1)):
+            with self.subTest(array.dtype.name):
+                values = ImgUtils.read_values(array)
+                self.assertEqual(values.dtype, np.float32)
+                np.testing.assert_allclose(
+                    values.reshape(array.shape), array / full, atol=1e-6
+                )
 
-    def test_are_identical_different_sizes_different_colors(self):
-        """Test are_identical with different sizes and colors."""
-        small = ImgUtils.create_image("RGB", (50, 50), (255, 0, 0))  # Red
-        large = ImgUtils.create_image("RGB", (100, 100), (0, 0, 255))  # Blue
-        self.assertFalse(ImgUtils.are_identical(small, large))
+    def test_a_dark_16_bit_array_is_read_by_its_type_not_its_values(self):
+        dark = np.full((2, 2), 200, np.uint16)
+        self.assertAlmostEqual(float(ImgUtils.read_values(dark).max()), 200 / 65535, places=6)
 
-    def test_are_identical_different_modes(self):
-        """Images of different modes are not identical. Bug: the question
-        raised ValueError (``ImageChops.difference`` refuses them).
-        Fixed: 2026-12-03"""
-        rgb = ImgUtils.create_image("RGB", (100, 100), (128, 128, 128))
-        gray = ImgUtils.create_image("L", (100, 100), 128)
-        self.assertFalse(ImgUtils.are_identical(rgb, gray))
+    def test_a_signed_or_wider_integer_is_what_maths_left_of_one_of_those(self):
+        """The same picture as int16 read 257 times darker."""
+        for kind in (np.int16, np.int32, np.int64, np.uint32):
+            with self.subTest(kind.__name__):
+                same = ImgUtils.read_values(self.shallow.astype(kind))
+                np.testing.assert_array_equal(same, ImgUtils.read_values(self.shallow))
+        for kind in (np.int32, np.int64):
+            np.testing.assert_array_equal(
+                ImgUtils.read_values(self.deep.astype(kind)), ImgUtils.read_values(self.deep)
+            )
+        signed = np.asarray([[-32767, 16384, 32767]], np.int16)  # none of 16 bits without a sign fits in it
+        np.testing.assert_allclose(ImgUtils.read_values(signed)[0, :, 0], (-1, 0.5, 1), atol=1e-4)
+        below = np.asarray([[-3000, 0, 200]], np.int32)  # as far below 0 as no 8 bits go
+        self.assertAlmostEqual(float(ImgUtils.read_values(below).max()), 200 / 65535, places=6)
 
-    def test_are_identical_compares_high_bit_maps(self):
-        """A 16-bit or float map is compared too. Bug: ValueError
-        (``ImageChops.difference`` refuses I, I;16 and F). Fixed: 2026-12-03"""
-        for mode, value, other in (("I;16", 30000, 15000), ("F", 0.5, 0.25)):
-            with self.subTest(mode=mode):
-                a, b = Image.new(mode, (4, 4), value), Image.new(mode, (4, 4), value)
-                self.assertTrue(ImgUtils.are_identical(a, b))
-                b.putpixel((3, 3), other)
-                self.assertFalse(ImgUtils.are_identical(a, b))
+    def test_a_dark_16_bit_file_is_read_by_what_it_says_of_itself(self):
+        """An older Pillow opens it as 32 bits, whose depth is read by its values."""
+        from unittest import mock
+
+        path = os.path.join(self.dir, "dark.png")
+        Image.fromarray(np.full((2, 2), 200, np.uint16)).save(path)
+        real = Image.open
+
+        def older(*args):
+            image = real(*args)
+            stored = list(image.tile)
+            wide = image.convert("I")
+            wide.tile = stored
+            return wide
+
+        with mock.patch.object(Image, "open", older):
+            values = ImgUtils.read_values(path)
+        self.assertAlmostEqual(float(values.max()), 200 / 65535, places=6)
+
+    def test_a_bitmap_of_5_and_6_bits_a_color_is_no_16_bit_one(self):
+        from unittest import mock
+
+        row = struct.pack("<H", (10 << 11) | (20 << 5) | 5) * 4
+        size = 4 * len(row)
+        head = struct.pack("<2sIHHI", b"BM", 66 + size, 0, 0, 66)
+        head += struct.pack("<IiiHHIIiiII", 40, 4, 4, 1, 16, 3, size, 0, 0, 0, 0)
+        path = os.path.join(self.dir, "565.bmp")
+        with open(path, "wb") as f:
+            f.write(head + struct.pack("<III", 0xF800, 0x07E0, 0x001F) + row * 4)
+        with mock.patch.object(ImgUtils, "cv2_read", side_effect=AssertionError("read by OpenCV")):
+            values = ImgUtils.read_values(path)
+        with Image.open(path) as image:
+            np.testing.assert_allclose(values, np.asarray(image.convert("RGB")) / 255, atol=1e-6)
+
+    def test_a_float_array_is_read_as_it_is(self):
+        light = np.asarray([[[7.5, -1.0, np.nan]]], np.float64)
+        np.testing.assert_array_equal(ImgUtils.read_values(light), light.astype(np.float32))
+
+    def test_gray_has_one_channel_and_alpha_stays(self):
+        for mode, channels in (("L", 1), ("LA", 2), ("RGB", 3), ("RGBA", 4), ("I;16", 1), ("CMYK", 3)):
+            with self.subTest(mode):
+                self.assertEqual(
+                    ImgUtils.read_values(Image.new(mode, (3, 2))).shape, (2, 3, channels)
+                )
+
+    def test_a_palette_reads_as_the_colors_it_shows(self):
+        image = Image.fromarray(self.shallow[..., :3]).quantize(8)
+        np.testing.assert_allclose(
+            ImgUtils.read_values(image), np.asarray(image.convert("RGB")) / 255, atol=1e-6
+        )
+        image.info["transparency"] = 0
+        self.assertEqual(ImgUtils.read_values(image).shape[2], 4)
+
+    @unittest.skipUnless(HAS_CV2, "cv2 not installed")
+    def test_a_16_bit_color_file_keeps_its_low_byte(self):
+        """Pillow opens it as 8 bits without a word, and a map changed in its
+        low byte alone read as the same."""
+        for name, channels in (("a.png", 3), ("a.png", 4), ("a.tif", 3), ("a.tif", 4)):
+            with self.subTest(name, channels=channels):
+                array = self.deep[..., :channels]
+                values = ImgUtils.read_values(self._file(name, array))
+                np.testing.assert_allclose(values, array / 65535, atol=1e-6)
+
+    @unittest.skipUnless(HAS_CV2, "cv2 not installed")
+    def test_light_past_white_is_kept(self):
+        light = self.deep[..., :3].astype(np.float32) / 6553.5
+        for name, atol in (("a.exr", 0), ("a.tif", 0), ("a.hdr", 0.08)):
+            with self.subTest(name):
+                np.testing.assert_allclose(
+                    ImgUtils.read_values(self._file(name, light)), light, atol=atol
+                )
+
+    def test_two_sizes_are_of_one_shape_however_large(self):
+        for size, other, same in (
+            ((1920, 1080), (820, 461), True),  # 461.25, rounded
+            ((101, 75), (51, 38), True),
+            ((101, 100), (100, 101), True),  # a pixel lost at each edge, or 50 rounded both ways
+            ((1920, 1080), (1920, 1200), False),
+            ((1920, 1080), (1080, 1920), False),
+            ((100, 100), (103, 100), False),
+        ):
+            with self.subTest(size=size, other=other):
+                self.assertIs(ImgUtils.same_shape(size, other), same)
+                self.assertIs(ImgUtils.same_shape(other, size), same)
+        self.assertTrue(ImgUtils.same_shape((100, 100), (103, 100), tolerance=0.05))
+
+    def test_only_a_format_of_light_holds_light(self):
+        for name, light in (("a.exr", True), ("B.HDR", True), ("a.png", False), ("a.tif", False)):
+            self.assertIs(ImgUtils.holds_light(name), light, name)
+
+    def test_whether_values_are_light_is_settled_in_one_place(self):
+        """An EXR's are; integers and floats from 0 to 1 are a screen's; past that somebody has to say."""
+        shown, past, below = (np.full((2, 2, 3), v, np.float32) for v in (1.0, 8.0, -0.5))
+        torn = shown.copy()
+        torn[0, 0] = (np.nan, np.inf, -np.inf)
+        for source in ("a.tif", past):
+            self.assertIs(ImgUtils.holds_light(source, shown), False)
+            self.assertIs(ImgUtils.holds_light(source, torn), False)  # no number: neither
+            for values, says in ((past, "goes past 1 .8."), (below, "goes below 0 .-0.5.")):
+                with self.assertRaisesRegex(ValueError, f"^The frame {says}.*linear=True.*linear=False"):
+                    ImgUtils.holds_light(source, values, who="The frame")
+                for said in (True, False):
+                    self.assertIs(ImgUtils.holds_light(source, values, linear=said), said)
+        self.assertIs(ImgUtils.holds_light("a.exr", shown), True)
+        self.assertIs(ImgUtils.holds_light("a.exr", shown, linear=False), False)
+        seen = np.full((2, 2, 4), (0.5, 0.5, 0.5, 3.0), np.float32)
+        self.assertIs(ImgUtils.holds_light(seen, seen), False)  # an alpha is no light
+
+    def test_what_is_no_picture_is_said(self):
+        text = os.path.join(self.dir, "a.png")
+        with open(text, "w") as f:
+            f.write("no picture")
+        with self.assertRaises(OSError):
+            ImgUtils.read_values(text)
+        for ext in ("png", "exr"):
+            with self.assertRaises(FileNotFoundError):
+                ImgUtils.read_values(os.path.join(self.dir, f"missing.{ext}"))
+        for shape in ((4,), (2, 2, 5), (0, 4, 3), (2, 2, 3, 1)):
+            with self.subTest(shape), self.assertRaises(ValueError):
+                ImgUtils.read_values(np.zeros(shape))
 
 
 class PixelLimitAcrossThreadsTest(unittest.TestCase):
@@ -2695,6 +2815,71 @@ class ImageFormatCapabilityTest(unittest.TestCase):
             head = fh.read(26)
         self.assertEqual(struct.unpack(">IIBB", head[16:26])[2:], (16, 6), "RGBA")
 
+    def test_encode_png_makes_a_file_other_decoders_read(self):
+        """Each channel count and bit depth, from plain bytes, rows from the top."""
+        width, height = 3, 2
+        for channels, mode in ((1, "L"), (2, "LA"), (3, "RGB"), (4, "RGBA")):
+            with self.subTest(channels=channels):
+                pixels = bytes(range(width * height * channels))
+                back = Image.open(io.BytesIO(ImgUtils.encode_png(pixels, width, height, channels)))
+                self.assertEqual((back.mode, back.size), (mode, (width, height)))
+                self.assertEqual(back.tobytes(), pixels)
+        deep = b"".join(value.to_bytes(2, "big") for value in (0, 257, 40000, 65535))
+        back = Image.open(io.BytesIO(ImgUtils.encode_png(deep, 2, 2, 1, bit_depth=16)))
+        self.assertEqual([back.getpixel((x, y)) for y in (0, 1) for x in (0, 1)], [0, 257, 40000, 65535])
+
+    def test_encode_png_takes_an_array_as_it_takes_its_bytes(self):
+        deep = np.arange(48, dtype=">u2").reshape(4, 4, 3)
+        for pixels, depth in ((deep, 16), (deep.astype(np.uint8), 8), (np.asfortranarray(deep), 16)):
+            told = ImgUtils.encode_png(pixels, 4, 4, 3, bit_depth=depth)
+            self.assertEqual(told, ImgUtils.encode_png(pixels.tobytes(), 4, 4, 3, bit_depth=depth))
+
+    def test_encode_png_refuses_pixels_that_do_not_fill_the_image(self):
+        for pixels, how in (
+            (bytes(11), (2, 2, 3)),
+            (bytes(13), (2, 2, 3)),
+            (bytes(20), (2, 2, 5)),
+            (bytes(2), (2, 2, 1, 4)),
+            (b"", (0, 4)),  # no decoder reads an empty image
+            (bytes(16), (-2, -2)),
+        ):
+            with self.subTest(how=how), self.assertRaises(ValueError):
+                ImgUtils.encode_png(pixels, *how)
+
+    def test_a_png_holds_a_text_and_the_pixels_it_had(self):
+        """Added: 2026-12-25"""
+        pixels, file = os.urandom(5 * 3 * 4), io.BytesIO()
+        Image.frombytes("RGBA", (5, 3), pixels).save(file, "PNG", dpi=(72, 72))
+        one = ImgUtils.png_with_text(file.getvalue(), "Scene", "one")
+        two = ImgUtils.png_with_text(ImgUtils.png_with_text(one, "Other", "kept"), "Scene", "two")
+        with Image.open(io.BytesIO(two)) as image:
+            image.load()
+            self.assertEqual(image.text, {"Scene": "two", "Other": "kept"})
+            self.assertEqual(image.tobytes(), pixels)
+            self.assertIn("dpi", image.info, "every other chunk")
+        self.assertNotEqual(one, file.getvalue())
+        self.assertEqual(ImgUtils.png_with_text(two, "Scene", "two"), two)
+        jpeg = io.BytesIO()
+        Image.new("RGB", (4, 4)).save(jpeg, "JPEG")
+        for other in (jpeg.getvalue(), b"", b"\x89PNG\r\n\x1a\n"):
+            self.assertEqual(ImgUtils.png_with_text(other, "Scene", "one"), other)
+
+    def test_encode_png_needs_neither_pillow_nor_numpy(self):
+        """A host's own Python need not carry them (``MaterialCorpus`` writes in one)."""
+        code = (
+            "import sys\n"
+            "sys.modules.update(dict.fromkeys(('PIL', 'numpy', 'cv2')))\n"
+            "import pythontk as ptk\n"
+            "sys.stdout.write(ptk.ImgUtils.encode_png(bytes(4), 1, 1)[:4].hex())"
+        )
+        done = subprocess.run(
+            [sys.executable, "-c", code],
+            capture_output=True,
+            text=True,
+            env={**os.environ, "PYTHONPATH": str(REPO_ROOT)},
+        )
+        self.assertEqual((done.stdout, done.returncode), ("89504e47", 0), done.stderr)
+
     @unittest.skipUnless(HAS_CV2, "cv2 reads the file back")
     def test_save_16bit_rgb_png_reads_back_through_cv2(self):
         """The standard-library file is a PNG another decoder accepts."""
@@ -3820,6 +4005,31 @@ class AtlasSeamPairsTest(unittest.TestCase):
         self.assertLess(max(after), 5e-3)
 
 
+class TestSoundTexels(unittest.TestCase):
+    """ImgUtils.sound_texels -- which texels of a light map hold light at all. Added: 2026-12-24"""
+
+    def setUp(self):
+        self.map = np.full((8, 8, 3), 0.5, np.float32)
+
+    def test_what_no_light_map_holds_is_not_light(self):
+        self.map[1, 1, 0], self.map[2, 2, 1], self.map[3, 3], self.map[4, 4, 2] = np.nan, np.inf, 1e38, 65504.0
+        lost = ~ImgUtils.sound_texels(self.map)
+        self.assertEqual(sorted(zip(*np.nonzero(lost))), [(1, 1), (2, 2), (3, 3), (4, 4)])
+
+    def test_only_the_masks_texels_are_answered_for(self):
+        mask = np.zeros((8, 8), bool)
+        mask[:2] = True
+        self.map[1, 1], self.map[6, 6] = np.inf, np.inf
+        sound = ImgUtils.sound_texels(self.map, mask)
+        self.assertEqual((int(sound.sum()), bool(sound[1, 1]), bool(sound[6, 6])), (15, False, False))
+
+    def test_a_map_blown_out_for_the_most_part_keeps_its_light(self):
+        """Its lights are too strong: filled from the few texels under the ceiling, it would read as well lit."""
+        self.map[:5], self.map[7, 7] = 1e6, np.inf
+        sound = ImgUtils.sound_texels(self.map)
+        self.assertEqual((bool(sound[0, 0]), bool(sound[6, 6]), bool(sound[7, 7])), (True, True, False))
+
+
 class ExtrapolateFillTest(unittest.TestCase):
     """ImgUtils.extrapolate_fill -- grow a mask by continuing its content's slope.
 
@@ -4811,11 +5021,9 @@ class WebPWriteTest(unittest.TestCase):
     def _path(self, name):
         return os.path.join(self.test_dir, name)
 
-    def _max_error(self, path):
-        back = Image.open(path).convert("RGB")
-        return int(
-            np.abs(np.asarray(self.src, np.int16) - np.asarray(back, np.int16)).max()
-        )
+    def _off(self, path):
+        """How far off the worst pixel's worst channel is, of 100."""
+        return ImageCheck(self.src, by="number").compare(path, ImageLimits.exact()).off
 
     def test_webp_is_writable(self):
         self.assertIn("webp", ImgUtils.writable)
@@ -4824,7 +5032,7 @@ class WebPWriteTest(unittest.TestCase):
     def test_defaults_to_lossless(self):
         path = self._path("a.webp")
         ImgUtils.save_image(self.src, path)
-        self.assertEqual(self._max_error(path), 0)
+        self.assertEqual(self._off(path), 0)
 
     def test_a_transparent_pixel_keeps_its_color(self):
         """The color under an alpha of 0 is data: a packed map's metallic and
@@ -4847,19 +5055,19 @@ class WebPWriteTest(unittest.TestCase):
         lossless, lossy = self._path("b.webp"), self._path("c.webp")
         ImgUtils.save_image(self.src, lossless)
         ImgUtils.save_image(self.src, lossy, quality=80)
-        self.assertGreater(self._max_error(lossy), 0)
+        self.assertGreater(self._off(lossy), 0)
         self.assertLess(os.path.getsize(lossy), os.path.getsize(lossless))
 
     def test_explicit_kwargs_outrank_the_default(self):
         # A caller who really wants lossless-with-effort keeps control.
         path = self._path("d.webp")
         ImgUtils.save_image(self.src, path, quality=80, lossless=True)
-        self.assertEqual(self._max_error(path), 0)
+        self.assertEqual(self._off(path), 0)
 
     def test_quality_on_a_lossless_container_is_ignored(self):
         path = self._path("e.png")
         ImgUtils.save_image(self.src, path, quality=10)
-        self.assertEqual(self._max_error(path), 0)
+        self.assertEqual(self._off(path), 0)
 
     def test_oversize_raises_before_the_encoder_does(self):
         big = Image.new("RGB", (ImgUtils.WEBP_MAX_DIMENSION + 1, 4))
@@ -4989,12 +5197,9 @@ class EffectiveModeTest(unittest.TestCase):
         }
 
         def gray_of(image):
-            """Its first band's content on a 0-1 scale, whatever its depth."""
-            if image.mode in ("I", "I;16"):
-                return np.asarray(image, np.float64) / 65535.0
-            if image.mode == "F":
-                return np.asarray(image, np.float64)
-            return np.asarray(image.convert("L"), np.float64) / 255.0
+            """Its color made gray on a 0-1 scale, whatever its depth."""
+            values = ImgUtils.read_values(image)
+            return values[..., :3].mean(axis=2) if values.shape[2] >= 3 else values[..., 0]
 
         for ext in ("png", "jpg", "bmp", "tga", "gif", "tiff", "tif", "webp"):
             for mode, source in sources.items():
@@ -5004,7 +5209,7 @@ class EffectiveModeTest(unittest.TestCase):
                     with Image.open(path) as back:
                         back.load()
                         self.assertEqual(back.mode, ImgUtils.effective_mode(mode, ext))
-                        error = np.abs(gray_of(source) - gray_of(back)).max()
+                        error = np.abs(gray_of(source) - gray_of(path)).max()
                     # Within a JPEG's or a palette's loss; a clipped ramp is 0.98.
                     self.assertLess(error, 0.1)
 
@@ -5629,6 +5834,22 @@ class ResampleAreaTest(unittest.TestCase):
         out = ImgUtils.resample_area(img, (20, 11))
         self.assertEqual(out.shape, (11, 20, 3))
         np.testing.assert_allclose(out.mean(axis=(0, 1)), img.mean(axis=(0, 1)), rtol=1e-4)
+
+    def test_a_pixel_that_is_no_number_leaves_none_in_its_own_cells_alone(self):
+        """One of them made every cell of the result so, unless the size was cut by a whole number."""
+        img = np.random.default_rng(4).random((12, 12, 3)).astype(np.float32)
+        for size in ((6, 6), (5, 5), (12, 5), (13, 13)):
+            whole = ImgUtils.resample_area(img, size)
+            for bad in (np.nan, np.inf, -np.inf):
+                with self.subTest(size=size, bad=bad):
+                    torn = img.copy()
+                    torn[7, 4, 1] = bad
+                    out = ImgUtils.resample_area(torn, size)
+                    lost = np.isnan(out)
+                    self.assertFalse(np.isinf(out).any())
+                    self.assertTrue(1 <= lost.sum() <= 4, lost.sum())
+                    self.assertTrue(lost[7 * size[1] // 12, 4 * size[0] // 12, 1])
+                    np.testing.assert_array_equal(out[~lost], whole[~lost])
 
 
 class WarpQuadTest(unittest.TestCase):

@@ -40,6 +40,7 @@ from pythontk.file_utils.ma_file.ma_math import MaMatrix
 from pythontk.file_utils.mesh_convert._lights import _Lights
 from pythontk.file_utils.mesh_convert.glb.edit import GlbEdit
 from pythontk.file_utils.mesh_convert.glb.lods import GlbLods
+from pythontk.math_utils._math_utils import MathUtils
 from pythontk.math_utils.quaternion import Quaternion
 
 logger = logging.getLogger(__name__)
@@ -208,7 +209,7 @@ class _Gltf:
             lost = [c for c in range(3) if not scale[c]]
             for c in lost:
                 a, b = cols[(c + 1) % 3], cols[(c + 2) % 3]
-                across = [a[(k + 1) % 3] * b[(k + 2) % 3] - a[(k + 2) % 3] * b[(k + 1) % 3] for k in range(3)]
+                across = MathUtils.cross_product(a, b)
                 size = math.sqrt(sum(v * v for v in across)) if len(lost) == 1 else 0.0
                 cols[c] = [v / size for v in across] if size else [float(k == c) for k in range(3)]
             rot = [[cols[c][r] / (scale[c] or 1.0) for c in range(3)] for r in range(3)]
@@ -970,11 +971,7 @@ class GltfScene:
                     p0, p1, p2 = (positions[i] for i in tri)
                     e1 = [p1[k] - p0[k] for k in range(3)]
                     e2 = [p2[k] - p0[k] for k in range(3)]
-                    n = [
-                        e1[1] * e2[2] - e1[2] * e2[1],
-                        e1[2] * e2[0] - e1[0] * e2[2],
-                        e1[0] * e2[1] - e1[1] * e2[0],
-                    ]
+                    n = MathUtils.cross_product(e1, e2)
                     length = math.sqrt(sum(x * x for x in n)) or 1.0
                     normals.extend([x / length for x in n] * 3)
                 for k, table in enumerate(uvs):
@@ -1312,8 +1309,7 @@ class GltfScene:
     @staticmethod
     def _matrix(turn: Sequence[float], rot: Sequence[Sequence[float]]) -> List[List[float]]:
         """*rot* (rotation rows), then *turn* (a quaternion)."""
-        rows = Quaternion.to_matrix(turn)
-        return [[sum(rows[r][k] * rot[k][c] for k in range(3)) for c in range(3)] for r in range(3)]
+        return MathUtils.matrix_product(Quaternion.to_matrix(turn), rot)
 
     def stands(self) -> List[float]:
         """Where a mesh its joints place stands: turned to the host's up axis (:func:`mat_mul`'s layout)."""
@@ -1750,19 +1746,20 @@ class GltfScene:
     # ------------------------------------------------------------ a hand-off's
     def sections(self) -> Dict[str, Any]:
         """What a receiver of the scene is told beside a file of it, by the names of a
-        :class:`~pythontk.HandoffManifest`: its materials, what its empties are, and an
-        animated file's clock."""
+        :class:`~pythontk.HandoffManifest`: its materials and an animated file's clock."""
         from pythontk.core_utils.handoff.manifest import HandoffManifest
 
         sections: Dict[str, Any] = {
             HandoffManifest.VERSION_KEY: HandoffManifest.VERSION,
             HandoffManifest.MATERIALS: [made.entry for made in self.materials if made.entry is not None],
             HandoffManifest.SCENE_MATERIALS: [made.name for made in self.materials],
-            HandoffManifest.EMPTIES: [
-                {"name": place.name, "display_type": "PLAIN_AXES"} for place in self.places if place.kind == "Null"
-            ],
         }
         if self.clock:
             # Only an animated file has a clock; a static one leaves the host's.
             sections[HandoffManifest.SCENE] = self.clock
         return sections
+
+    def empties(self) -> List[Dict[str, Any]]:
+        """Each node that holds nothing to draw, as a writer states it (``ptk.MaLanding``'s
+        ``empties``): a group where it holds something, else a locator."""
+        return [{"name": place.name, "display_type": "PLAIN_AXES"} for place in self.places if place.kind == "Null"]

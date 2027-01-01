@@ -206,8 +206,12 @@ class SpotPlacement(_SpotPlacementInternal):
     FREE = 0.05
     #: Meters between a pointer's tip and its part.
     GAP = 0.04
-    #: A pointer's length, tip to tail, in meters.
-    POINTER = 0.13
+    #: A pointer's length, tip to tail, in meters: about 8 degrees of the view from :attr:`STAND_OFF`, so it
+    #: reads at a glance (13 cm spanned 5 and read small).
+    POINTER = 0.2
+    #: How much of a pointer behind its tip must stand free, in meters: its head and enough of its shaft to read.
+    #: A spot with room for all of it is taken before one without, but a tight place (a screw in a box) has none.
+    POINTER_ROOM = 0.13
     #: A picture's vertical field of view, in degrees.
     VIEW_ANGLE = 30.0
     #: The room around a picture's part (1: it just fits).
@@ -696,6 +700,7 @@ class SpotPlacement(_SpotPlacementInternal):
         up, _, h2 = self._frame()
         gap = (self.GAP if gap is None else gap) * u
         length = (self.POINTER if length is None else length) * u
+        room = min(length, self.POINTER_ROOM * u)
         centre, extents = self._centre(target), self._extents(target)
         if eyes is None:
             eyes = self.eyes(target, delivery, owners=owners)
@@ -729,6 +734,14 @@ class SpotPlacement(_SpotPlacementInternal):
                 centre, way, sum(abs(extents[i] * way[i]) for i in range(3)) + gap
             )
 
+        def taken(tip, way, size):
+            """Whether anything stands where the first *size* of an arrow at *tip* turns and bobs."""
+            return self.rays is not None and self.rays.occupied_capsule(
+                self._add(tip, way, 0.01 * u),
+                self._add(tip, way, size + max(0.0, travel) * u),
+                max(0.005 * u, size * 0.3),
+            )
+
         pose = (
             (tip_of(face), centre)
             if mount
@@ -741,14 +754,11 @@ class SpotPlacement(_SpotPlacementInternal):
             if MathUtils.dot_product(way, way) < 0.5:
                 continue  # a blend of opposites
             tip = tip_of(way)
-            tail = self._add(tip, way, length)
+            tail = self._add(tip, way, room)
             # Room for it to turn about its axis (a flat one faces the eyes), over its whole sweep.
-            if self.rays is not None and self.rays.occupied_capsule(
-                self._add(tip, way, 0.01 * u),
-                self._add(tail, way, max(0.0, travel) * u),
-                max(0.005 * u, length * 0.3),
-            ):
+            if taken(tip, way, room):
                 continue
+            whole = room == length or not taken(tip, way, length)
             seen = (1 if self.clear(eyes, tip) else 0) + (
                 1 if self.clear(eyes, tail) else 0
             )
@@ -763,6 +773,7 @@ class SpotPlacement(_SpotPlacementInternal):
                 + 3.0 * across
                 - (8.0 if across < end_on else 0.0)
                 - (0.0 if self.seen(tip, target, owners) > 0.0 else 5.0)
+                - (0.0 if whole else 2.0)
                 - i * 0.01
             )
             if seen == 0:
@@ -1112,6 +1123,18 @@ class SpotPlacementConformance(object):
                 "owners": ["KNOB"],
                 "eyes": [0.0, 1.6, 1.5],
                 "travel": 0.1,
+            },
+            {
+                "name": "an arrow takes the side with room for all of it, not for its head alone",
+                "purpose": "point",
+                "boxes": [
+                    box(("PART", (-0.01, 1.0, -0.01), (0.01, 1.02, 0.01))),
+                    box(("OVER", (-0.5, 1.05, -0.5), (0.5, 1.1, 0.5))),
+                    box(("RIGHT", (0.21, 0.5, -0.5), (0.26, 1.5, 0.5))),
+                ],
+                "target": {"low": [-0.01, 1.0, -0.01], "high": [0.01, 1.02, 0.01]},
+                "owners": ["PART"],
+                "eyes": [0.0, 1.01, 1.5],
             },
             {
                 "name": "an arrow at a screw on a flange comes out of the flange toward the eyes, never along it",

@@ -3,12 +3,11 @@
 // policy that turns on how much of the model is baked.
 
 import * as THREE from 'three';
-import { goodScale, mediaOf, unfound } from './extras.js';
+import { goodScale, mediaOf, nodesOf, unfound, unmet } from './extras.js';
 import { plural } from './format.js';
 import { current, materialsOf } from './model.js';
 import { probeEnvironment, syncProbeCopies } from './probe.js';
 import { LIGHTMAPS, LIGHTMAP_UV_SET } from './records.js';
-import { resolveEntries } from './resolve.js';
 import {
   DEFAULT_BAKED_ENV_INTENSITY, keyLight, policy, readExtras, releaseStudio, renderer, scene,
   studioEnvironment,
@@ -19,10 +18,9 @@ import {
 // object's map, read through its second UV set at its scale-offset -- and
 // every map as the bufferView named by its file (records.js GLB_MEDIA), in a
 // web encoding: 8-bit sRGB whose decoded texels times the view's
-// `extras.scale` are the map. This puts each map on the objects the record
-// names, resolved in this file's scene by the rule every reader resolves the
-// record by (resolve.js), on materials of their own where objects that share a
-// material light differently. Four details decide whether it looks right:
+// `extras.scale` are the map. This puts each map on the nodes that carry its
+// entry's id (extras.js nodesOf), on materials of their own where objects that
+// share a material light differently. Four details decide whether it looks right:
 //
 //   * colorSpace -- the map is sRGB-encoded to survive 8-bit; read linear it
 //     renders far too dark.
@@ -268,11 +266,12 @@ const bindings = new WeakMap();
 // Per loaded file, `copy index -> Set<material>`: the instances that read each
 // highlight copy the record lists (probe.js puts each copy on them).
 const copyReadersOf = new WeakMap();
-// Per loaded file with a record, its node objects by glTF node index.
+// Per loaded file, its node objects by glTF node index.
 const nodeObjectsOf = new WeakMap();
 
-// *gltf*'s node objects by glTF node index (the loader's own), once its
-// record is bound; empty for a file without one.
+// *gltf*'s node objects by glTF node index, once its load bound it: from the
+// loader's own cache, never its association map, where the instances of one
+// mesh share one association, which names the last instance's node for all.
 export function nodeObjects(gltf) {
   return nodeObjectsOf.get(gltf) || [];
 }
@@ -284,6 +283,8 @@ export function nodeObjects(gltf) {
 async function bindFile(gltf, issues, bake) {
   const parser = gltf.parser;
   const json = parser?.json;
+  const objects = json ? await parser.getDependencies('node') : [];
+  nodeObjectsOf.set(gltf, objects);
   /** @type {import('./records.js').LightmapRecord} */
   const record = readExtras(gltf, LIGHTMAPS);
   const entries = Array.isArray(record?.objects) ? record.objects : [];
@@ -312,25 +313,18 @@ async function bindFile(gltf, issues, bake) {
     });
   }
 
-  const resolved = resolveEntries(json, entries);
-  const tied = entries.filter((_entry, i) => resolved[i].status === 'ambiguous');
-  if (tied.length) {
-    issues.push({
-      level: 'warning',
-      text: `${plural(tied.length, 'baked object')} left unlit: nothing tells ${tied.length === 1 ? 'it' : 'them'} apart from a namesake`,
-      names: tied.map((entry) => entry.name),
-    });
-  }
-
-  // Node index -> what lights it: the first entry resolved to it whose map
-  // rides the file. An entry whose node is elsewhere (a selection export of a
-  // scene-wide record) lights nothing here; one whose map did not ship lights
-  // nothing and is said, with its cure (pythontk SceneRecords.unfound).
+  // Node index -> what lights it: the first entry whose id it carries and whose map
+  // rides the file. An entry whose object or whose map did not ship lights nothing
+  // and is said, with its cure (pythontk SceneRecords.unmet, SceneRecords.unfound).
   const lit = new Map();
   const unshipped = new Set();
-  entries.forEach((entry, i) => {
-    const { nodes, status } = resolved[i];
-    if (!nodes || status === 'ambiguous' || status === 'absent') return;
+  const lost = [];
+  entries.forEach((entry) => {
+    const nodes = nodesOf(json, entry?.name_id);
+    if (!nodes.length) {
+      lost.push(entry?.name);
+      return;
+    }
     const media = mediaOf(json, entry.map);
     if (!media) {
       if (typeof entry.map === 'string' && entry.map && !held.has(entry.map.toLowerCase())) unshipped.add(entry.map);
@@ -342,14 +336,15 @@ async function bindFile(gltf, issues, bake) {
     for (const node of nodes) if (!lit.has(node)) lit.set(node, { map: entry.map, media, rect });
   });
   for (const name of unshipped) issues.push(unfound(LIGHTMAPS, name));
+  if (lost.length) issues.push(unmet(LIGHTMAPS, lost));
   // Node index -> the highlight copy it reads in the probe's place (one at
   // most), for each copy the file carries.
   const copyOf = new Map();
   const copies = Array.isArray(record.probe?.highlights) ? record.probe.highlights : [];
   copies.forEach((copy, index) => {
     if (!mediaOf(json, copy?.map)) return;
-    for (const { nodes } of resolveEntries(json, copy.objects || [])) {
-      for (const node of nodes || []) if (!copyOf.has(node)) copyOf.set(node, index);
+    for (const object of copy.objects || []) {
+      for (const node of nodesOf(json, object?.name_id)) if (!copyOf.has(node)) copyOf.set(node, index);
     }
   });
   if (!lit.size && !copyOf.size) return 0;
@@ -359,11 +354,6 @@ async function bindFile(gltf, issues, bake) {
   // binding takes a copy of the material of its own, and the wearers taking
   // none keep the material as authored -- objects that light alike share one.
   const wearers = new Map();  // material -> Map<key, {binding, meshes}>
-  // Each node's object through the loader's own cache, never its association
-  // map: the instances of one mesh share one association there, which names
-  // the last instance's node for all of them.
-  const objects = await parser.getDependencies('node');
-  nodeObjectsOf.set(gltf, objects);
   // Every mesh node: a material's unlit wearers decide whether it binds in place.
   for (const [node, def] of (json.nodes || []).entries()) {
     const object = def?.mesh === undefined ? null : objects[node];

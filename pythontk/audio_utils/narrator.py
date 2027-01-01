@@ -50,6 +50,8 @@ from typing import (
     runtime_checkable,
 )
 
+from pythontk.file_utils._file_utils import FileUtils
+
 #: The engine's release, pinned (its flags are read against this version).
 ENGINE_VERSION = "2.0.1"
 _ENGINE_URL = "https://github.com/k2-fsa/sherpa-onnx/releases/download/v{0}/sherpa-onnx-v{0}-{1}.tar.bz2"
@@ -345,15 +347,6 @@ class _NarratorInternal:
     parts of :meth:`Narrator.render` (plan, speak, prune, credits, lock)."""
 
     @staticmethod
-    def _digest(path: str) -> str:
-        """The SHA-256 of the file at *path*."""
-        sha = hashlib.sha256()
-        with open(path, "rb") as fh:
-            for block in iter(lambda: fh.read(1 << 20), b""):
-                sha.update(block)
-        return sha.hexdigest()
-
-    @staticmethod
     def _text_key(text: str) -> str:
         """A line's words, as written, digested: what a recording is stamped with (no engine,
         voice or pronunciation in it, so a new engine never makes a recording look stale)."""
@@ -373,20 +366,13 @@ class _NarratorInternal:
     def _read_lock(cls, out_dir: str) -> Dict[str, Any]:
         """The lock file in *out_dir* (one written before the lock had a ``version`` reads as it
         is); an empty one where there is none."""
-        path = os.path.join(out_dir, Narrator.LOCK)
-        try:
-            with open(path, encoding="utf-8") as fh:
-                lock = json.load(fh)
-        except (OSError, ValueError):
-            lock = {}
+        lock = FileUtils.read_json(os.path.join(out_dir, Narrator.LOCK), {})
         lock.setdefault("lines", {})
         return lock
 
     def _synthesize(self, said: str, path: str, threads: int) -> None:
         """Speak *said* into *path* through a temporary file beside it, promoted only once the
         engine finished: a stopped or failed run never leaves a file that counts as done."""
-        from pythontk.file_utils._file_utils import FileUtils
-
         FileUtils.atomic_write(
             path,
             lambda part: self.engine.speak(
@@ -454,7 +440,7 @@ class _NarratorInternal:
             if path in todo:
                 todo[path][2].append((line_id, words))
             elif os.path.isfile(path):
-                now = self._digest(path)
+                now = FileUtils.file_digest(path)
                 kept = ours.get(name)
                 if name in theirs or (kept and kept != now):
                     entries[line_id] = {
@@ -492,7 +478,7 @@ class _NarratorInternal:
         """Stamp a line's recording with the line it was first seen for: known by its content
         (and named by its file name, never a machine path), so the same take found elsewhere --
         the project moved -- keeps its stamp, and a take recorded again is made for its line."""
-        sha = self._digest(recording) if os.path.isfile(recording) else None
+        sha = FileUtils.file_digest(recording) if os.path.isfile(recording) else None
         same = (
             before.get("kind") == "recording"
             and sha is not None
@@ -541,7 +527,7 @@ class _NarratorInternal:
                 for done, job in enumerate(as_completed(jobs), 1):
                     path, name, users = jobs[job]
                     job.result()
-                    sha, seconds = self._digest(path), self.seconds(path)
+                    sha, seconds = FileUtils.file_digest(path), self.seconds(path)
                     for line_id, words in users:
                         entries[line_id] = {
                             "kind": "synthetic",
@@ -573,7 +559,7 @@ class _NarratorInternal:
             if not name.lower().endswith(".wav") or name in used or rendered is None:
                 continue
             path = os.path.join(out_dir, name)
-            if rendered != self._digest(path):
+            if rendered != FileUtils.file_digest(path):
                 continue  # a person's file now: never removed
             if ctx is None or ctx.should_delete(path, "remove narration no line uses"):
                 os.remove(path)
@@ -604,8 +590,6 @@ class _NarratorInternal:
     ) -> str:
         """Write the folder's lock (atomically): *entries*, and, for a stopped run (*partial*), the
         lines it did not reach as they were."""
-        from pythontk.file_utils._file_utils import FileUtils
-
         path = os.path.join(out_dir, Narrator.LOCK)
         lines = dict(old, **entries) if partial else entries
         body = json.dumps(

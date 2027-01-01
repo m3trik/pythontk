@@ -23,11 +23,15 @@ cross-call is spelled ``AppLauncher.<name>``, so patching the facade reaches it:
   (``is_interactive_session``, ``launch_in_session``) and a process's windows
   (``wait_for_ready``, ``get_window_titles``).
 * :mod:`._processes` -- running processes (``get_running_processes``,
-  ``close_process``, ``process_tree``) and the lifetime binding ``spawn`` puts
-  a child under.
+  ``close_process``, ``process_tree``), this one's own ``raised_priority`` and
+  the lifetime binding ``spawn`` puts a child under.
 * :mod:`._hidden` -- ``run(hidden=True)``: a GUI app with no headless mode run
   on a private Windows desktop, inside a job that ends everything it started
-  (``can_hide``: whether this platform does).
+  (``can_hide``: whether this platform does; ``hide_all``: a block in which every
+  program started is unseen; ``on_hidden_desktop``: whether this process is).
+* :mod:`._cores` -- the performance cores of a hybrid processor, lent to what was
+  started without a window while nobody uses the machine (``share_cores``: for a
+  program started some other way).
 * :mod:`._shortcuts` -- a launcher on the desktop or in the start menu
   (``create_shortcut``: a Windows ``.lnk`` through ``IShellLinkW``, a Linux
   ``.desktop`` entry).

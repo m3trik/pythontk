@@ -3,7 +3,8 @@
 """Files written for the open scene, held out of their folders until it is saved."""
 import os
 import shutil
-from typing import Callable, Dict, Iterable, List, Optional
+import uuid
+from typing import Callable, Dict, Iterable, List, Optional, Set
 
 from pythontk.core_utils.logging_mixin import LoggingMixin
 from pythontk.file_utils._file_utils import FileUtils
@@ -28,6 +29,15 @@ class PendingFiles(LoggingMixin):
     before the scene that reads it is saved, and an unsaved change leaves
     nothing behind.
 
+    A tool whose scene must go on reading one path through every undo (a move at
+    the save is one the undo queue knows nothing of) writes the file straight to
+    its home instead, under a name no file had, and notes it (:meth:`add_new`).
+    Until a save, an export or a hand-off writes a file that names it
+    (:meth:`settle`) the tool may write over it, read or not (:meth:`is_new`):
+    an undo then costs no further name. Such a file stays, whatever becomes of
+    the scene: what an application writes with no notice (an autosave, a copy
+    to another session, an export of its own) may name it.
+
     One ledger per process (:meth:`session`): a DCC has one open scene. Its
     save hook calls :meth:`saving`, its open and new hooks :meth:`discard`.
     """
@@ -45,6 +55,8 @@ class PendingFiles(LoggingMixin):
         self._retiring: List[str] = []
         self._hooks: Dict[str, Callable[[str, bool], None]] = {}
         self._failed: set = set()  # files a save's commit could not move
+        self._new: Set[str] = set()  # the keys of the files add_new noted
+        self._token = ""
 
     @classmethod
     def session(cls) -> "PendingFiles":
@@ -129,6 +141,30 @@ class PendingFiles(LoggingMixin):
         out, self._retiring = self._retiring, []
         return out
 
+    # -------------------------------------------------------- new, in their home
+    @property
+    def token(self) -> str:
+        """What tells the open scene from every other, before a file does: made
+        when first asked, another one once a scene is made or opened."""
+        self._token = self._token or uuid.uuid4().hex
+        return self._token
+
+    def add_new(self, path: str) -> None:
+        """Note the file at *path*, just written straight into its home folder
+        under a name no file had."""
+        self._new.add(self._key(path))
+
+    def is_new(self, path: str) -> bool:
+        """Whether the file at *path* was written since the last save where there
+        was none (:meth:`add_new`)."""
+        return self._key(path) in self._new
+
+    def settle(self) -> None:
+        """A file may name the new files from now on: a save, an export or a
+        hand-off to another program is about to write one. No write goes over
+        them for being new (:meth:`is_new`)."""
+        self._new.clear()
+
     # --------------------------------------------------------------- the save
     def on_save(self, key: str, hook: Callable[[str, bool], None]) -> None:
         """Run *hook(target, fork)* at every save of the open scene, before
@@ -147,6 +183,7 @@ class PendingFiles(LoggingMixin):
         over one and retire nothing. One that is gone (the scene was renamed
         or moved) reads nothing: no fork (``FileDependencies.written_here``).
         Never raises: a save never fails on this."""
+        self.settle()
         if not self:
             return
         fork = (
@@ -232,8 +269,11 @@ class PendingFiles(LoggingMixin):
         return moved
 
     def discard(self) -> None:
-        """Drop every staged file and retirement: the scene they were for is
-        gone unsaved (a new or opened scene). The hooks stay."""
+        """Drop every staged file and retirement: the scene they were for is gone
+        unsaved (a new or opened scene). The files it wrote to their home stay,
+        no longer the open scene's to write over. The hooks stay."""
+        self.settle()
+        self._token = ""
         if self._store is not None:
             self._store.cleanup(force=True)
         self._store = None

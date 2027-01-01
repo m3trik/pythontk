@@ -58,10 +58,12 @@ import tempfile
 import threading
 import time
 from pathlib import Path
-from typing import Any, Dict, Iterator, List, Optional, Tuple, Union
+from typing import Any, Dict, Iterator, List, Optional, Sequence, Tuple, Union
 
+from pythontk.core_utils._held_file import _HeldFile
 from pythontk.core_utils.api_surface._csharp_reader import _CSharpReader
 from pythontk.core_utils.api_surface._source_reader import _SourceReader
+from pythontk.core_utils.api_surface._word_rank import _WordRank
 from pythontk.core_utils.api_surface.package_surface import ClassSurface, PackageSurface
 from pythontk.core_utils.symbol_record import SymbolRecord
 
@@ -81,10 +83,6 @@ class _ApiSurfaceInternal(_SourceReader, _CSharpReader):
     CACHE_DAYS = 14
     #: Minutes a ``.part`` (a write a killed process left) lives before a write sweeps it.
     _PART_MINUTES = 10
-    #: Seconds between the tries of a rename Windows refuses while a reader
-    #: holds the entry (WinError 5 or 32), then one last try.
-    _REPLACE_PAUSES = (0.05, 0.1, 0.2, 0.4)
-    _MOMENTARY_LOCKS = (5, 32)
     #: What rides a record or a class beside its fields, which a read
     #: kept on disk carries too (``describe`` reads ``doc`` and ``path``; a C#
     #: read adds a type's ``declaration`` and a static member's ``call``).
@@ -101,6 +99,11 @@ class _ApiSurfaceInternal(_SourceReader, _CSharpReader):
     #: Where one sentence ends and the next starts (a capital, a digit, code),
     #: so "e.g. a material" and "i.e. the header" read on.
     _SENTENCE_END = re.compile(r"(?<=\.)(?<!\be\.g\.)(?<!\bi\.e\.)\s+(?=[A-Z0-9`*])")
+    #: What a word counts for in each part of a symbol (:meth:`_searchable`),
+    #: tuned on half of a blind set of searches and proven on the other.
+    _SEARCH_WEIGHTS = {"name": 3.0, "owner": 1.0, "module": 0.5, "summary": 1.5, "arguments": 0.5}
+    #: A parameter's name in a signature, Python's or C#'s.
+    _ARGUMENT = re.compile(r"(\w+)\s*(?=[:=,)])")
     #: The kinds a static record can be called as.
     _CALLABLE_KINDS = ("function", "method", "staticmethod", "classmethod")
 
@@ -294,7 +297,7 @@ class _ApiSurfaceInternal(_SourceReader, _CSharpReader):
         try:
             path.parent.mkdir(parents=True, exist_ok=True)
             partial.write_bytes(json.dumps(data, separators=(",", ":")).encode("utf-8"))
-            cls._replace(partial, path)
+            _HeldFile.replace(partial, path)
         except OSError:
             pass  # a cache that cannot be written fails no read
         finally:
@@ -327,27 +330,6 @@ class _ApiSurfaceInternal(_SourceReader, _CSharpReader):
         return surface
 
     @classmethod
-    def _replace(cls, partial: Path, path: Path) -> None:
-        """``os.replace(partial, path)``, waiting out a reader's brief hold on
-        *path*: Windows refuses to rename onto a file another process has open.
-
-        Raises:
-            OSError: What the last try raised, or at once anything but a
-                momentary lock.
-        """
-        for pause in cls._REPLACE_PAUSES + (None,):
-            try:
-                os.replace(partial, path)
-                return
-            except PermissionError as exc:
-                if (
-                    pause is None
-                    or getattr(exc, "winerror", None) not in cls._MOMENTARY_LOCKS
-                ):
-                    raise
-            time.sleep(pause)
-
-    @classmethod
     def _sweep(cls, folder: Path) -> None:
         """Remove each entry in *folder* left unread :attr:`CACHE_DAYS` and each
         ``.part`` older than :attr:`_PART_MINUTES` (a write a killed process
@@ -367,6 +349,20 @@ class _ApiSurfaceInternal(_SourceReader, _CSharpReader):
                     kept.unlink()
             except OSError:
                 continue
+
+    @classmethod
+    def _searchable(cls, target: str, symbol: Any, language: str) -> Dict[str, str]:
+        """The parts of *symbol* a search reads, by :attr:`_SEARCH_WEIGHTS`' names."""
+        owner, _, name = cls._qualname(symbol).partition("(")[0].rpartition(".")
+        module, python, _ = target.partition(":")
+        arguments = cls._spelled(symbol, language).partition("(")[2]
+        return {
+            "name": name,
+            "owner": owner,
+            "module": module.partition(".")[2] if python else "",
+            "summary": symbol.summary,
+            "arguments": " ".join(cls._ARGUMENT.findall(arguments)),
+        }
 
     @staticmethod
     def _qualname(symbol: Any) -> str:
@@ -814,26 +810,34 @@ class ApiSurface(_ApiSurfaceInternal):
 
     @classmethod
     def search(
-        cls, query: str, packages: Optional[List[str]] = None, limit: Optional[int] = 25
+        cls,
+        query: str,
+        packages: Optional[List[str]] = None,
+        limit: Optional[int] = 25,
+        also: Optional[List[str]] = None,
     ) -> List[Dict[str, Any]]:
-        """The public symbols whose target or summary names every word of *query*;
-        where none does, those naming the most of its words (:attr:`FILLER`
-        aside), so a question in plain words (``"compare values within
-        tolerance"``) still finds the tool before another is written.
+        """The public symbols that best answer *query*, a need in plain words or
+        part of a name, so a tool that exists is found before another is
+        written. Say the need two or three ways (*also*): one wording finds
+        the right tool half as often as three.
 
-        Read from the source, nothing imported: every public function, class,
-        method (static, class and instance), property and constant a caller
-        can import, and every public C# type and member a package declares
-        (:meth:`read_csharp`).
+        A word is met in its other forms ("merge", "merging") and in a name's
+        parts, and counts for more in a name than in a summary, and the rarer
+        it is. Read from the source, nothing imported: every public function,
+        class, method (static, class and instance), property and constant a
+        caller can import, and every public C# type and member a package
+        declares (:meth:`read_csharp`).
 
         Parameters:
-            query: Words to match, in any case: a name, part of one, a topic
-                (``"material texture path"``). Empty lists every one.
+            query: Words to match, in any case: a need (``"replace a file
+                another program reads"``), a name or part of one. Empty lists
+                every symbol.
             packages: The packages to search; default: every one registered
                 with pythontk (:meth:`registered`), but any of those that is
                 no package here (logged, then passed over).
-            limit: The most to return (``None``: all); those whose name holds
-                every word come first.
+            limit: The most to return (``None``: all), the best first.
+            also: The same need in other words (``["overwrite a locked
+                file"]``), answered in the one list.
 
         Returns:
             One mapping per match: its ``target`` (what :meth:`describe`
@@ -849,37 +853,33 @@ class ApiSurface(_ApiSurfaceInternal):
         Raises:
             ValueError: A package named is not one here.
         """
-        words = [w for w in query.lower().split() if w]
-        content = [w for w in words if w not in cls.FILLER] or words
-        ranked, nearest = [], []
-        given = packages is not None
-        for package in packages if given else cls.registered():
-            if not given:
+        if packages is None:
+            packages = []
+            for package in cls.registered():
                 try:
                     cls._source_root(package)
                 except (ValueError, FileNotFoundError) as exc:
                     _LOG.warning("api search passes over %r: %s", package, exc)
                     continue
-            for target, symbol, host, language in cls._found_rows(package):
-                text = f"{target} {symbol.summary}".lower()
-                if all(w in text for w in words):
-                    in_name = all(w in cls._qualname(symbol).lower() for w in words)
-                    ranked.append((not in_name, target, cls._found(target, symbol, host, language)))
-                elif not ranked:  # kept only while no row names every word
-                    named = sum(w in text for w in content)
-                    if named:
-                        in_name = sum(w in cls._qualname(symbol).lower() for w in content)
-                        nearest.append((-named, -in_name, target, (target, symbol, host, language)))
-        if ranked or not nearest:
-            ranked.sort(key=lambda r: r[:2])
-            found = [row for _, _, row in ranked]
-        else:
-            nearest.sort(key=lambda r: r[:3])
-            found = [cls._found(*args) for *_, args in nearest]
-        return found if limit is None else found[: max(0, limit)]
+                packages.append(package)
+        rows = [row for package in packages for row in cls._found_rows(package)]
+        rows.sort(key=lambda row: row[0])
+        wordings = [w for w in (query, *(also or ())) if w.strip()]
+        if wordings:
+            parts = (cls._searchable(target, symbol, lang) for target, symbol, _, lang in rows)
+            best = _WordRank(cls._SEARCH_WEIGHTS).rank(parts, [cls._asked(w) for w in wordings])
+            rows = [rows[place] for place in best]
+        return [cls._found(*row) for row in (rows if limit is None else rows[: max(0, limit)])]
 
-    #: Words a plain question holds that name no tool: left out of
-    #: :meth:`search`'s nearest matches.
+    @classmethod
+    def _asked(cls, wording: str) -> Sequence[str]:
+        """The words of *wording* a search looks for: :attr:`FILLER` aside,
+        unless it holds nothing else."""
+        told = " ".join(w for w in wording.split() if w.lower() not in cls.FILLER)
+        return _WordRank.words(told or wording)
+
+    #: Words a plain question holds that name no tool: :meth:`search` passes
+    #: them over.
     FILLER = frozenset(
         "a an and are as at be by for from in into is it its of on or the to with within".split()
     )

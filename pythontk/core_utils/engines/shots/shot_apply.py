@@ -23,7 +23,7 @@ from __future__ import annotations
 from typing import Callable, Iterable, Optional
 
 from pythontk.core_utils.engines.shots.shot_model import ShotStore
-from pythontk.core_utils.engines.shots.shot_plan import MovePlan, _INF, ShotPlanner
+from pythontk.core_utils.engines.shots.shot_plan import _EPS, _INF, MovePlan, ShotPlanner
 
 
 # ``move_keys`` protocol:
@@ -45,10 +45,14 @@ from pythontk.core_utils.engines.shots.shot_plan import MovePlan, _INF, ShotPlan
 MoveKeys = Callable[..., None]
 
 # ``shift_audio`` protocol:
-#     shift_audio(env_lo, env_hi, delta, lo_open=False, hi_closed=False) -> None
-# Shift audio keys within the envelope by *delta*, honoring the same
-# fencepost flags as ``move_keys``.  Optional; ``None`` skips audio entirely
-# (the common pure case).
+#     shift_audio(env_lo, env_hi, delta, lo_open=False) -> None
+# Shift the sounds that start in ``[env_lo, env_hi)`` by *delta*: a sound is
+# the shot's it starts in, the gap after that shot included.  No two shots
+# share one, so the fencepost of ``move_keys`` is not asked: a sound on a seam
+# starts with the shot that does.  ``lo_open`` leaves out one on *env_lo*, for
+# a window that opens in the gap before its shot (``carry_gap``): the end of
+# the shot before.  Optional; ``None`` skips audio entirely (the common pure
+# case).
 ShiftAudio = Callable[..., None]
 
 
@@ -76,7 +80,8 @@ class ShotApply:
         callers.  When a ``move_keys`` strategy is supplied, the full three-phase
         park / ordered / land treatment runs, invoking ``move_keys`` (and, if
         given, ``shift_audio``) for each shot's owned envelope before committing
-        its new bounds.
+        its new bounds: once for neighbors that move by the same frames
+        (:meth:`ShotPlanner.move_runs`).
 
         Parameters:
             plan: The resolved :class:`MovePlan` to execute.
@@ -136,15 +141,12 @@ class ShotApply:
         def _capped(env_end: float) -> float:
             return env_end if env_end < _INF / 2 else cap
 
-        def _audio(move, env_lo: float, env_hi: float, delta: float) -> None:
+        def _audio(moves, delta: float, by: float = 0.0) -> None:
             if shift_audio is not None:
-                shift_audio(
-                    env_lo,
-                    env_hi,
-                    delta,
-                    lo_open=move.env_lo_open,
-                    hi_closed=move.env_hi_closed,
-                )
+                first = min(moves, key=lambda m: m.env_start)
+                lo, hi = first.env_start, max(m.env_end for m in moves)
+                carried = first.env_lo_open and lo < first.old_start - _EPS
+                shift_audio(lo + by, _capped(hi) + by, delta, lo_open=carried)
 
         # Phase 0 — park cycle members' keys beyond every envelope.
         for shot_id in plan.parked:
@@ -161,30 +163,28 @@ class ShotApply:
                 lo_open=move.env_lo_open,
                 hi_closed=move.env_hi_closed,
             )
-            _audio(move, move.env_start, _capped(move.env_end), park)
+            _audio([move], park)
 
-        # Phase 1 — ordered moves.
-        for i, shot_id in enumerate(plan.sequence):
-            if progress_callback:
-                progress_callback(i, total, f"Applying shot: {shot_id}")
-            move = plan.moves[shot_id]
-            shot = shots_by_id.get(shot_id)
-            if shot is None:
-                continue
+        # Phase 1 — ordered moves, neighbors that go on together in one write:
+        # a ripple of two hundred shots moves a curve's keys once.
+        ordered = [plan.moves[sid] for sid in plan.sequence if sid in shots_by_id]
+        done = 0
+        for same in ShotPlanner.move_runs(
+            ordered, key=lambda m: _objects(shots_by_id[m.shot_id])
+        ):
+            lo, hi, lo_open, hi_closed, delta = ShotPlanner.run_window(same)
+            window = dict(lo_open=lo_open, hi_closed=hi_closed)
             # over=True: see the MoveKeys protocol note — unowned keys on a
             # shared curve are not in the plan and would clamp this move.
-            move_keys(
-                _objects(shot),
-                move.env_start,
-                _capped(move.env_end),
-                move.delta,
-                over=True,
-                lo_open=move.env_lo_open,
-                hi_closed=move.env_hi_closed,
-            )
-            _audio(move, move.env_start, _capped(move.env_end), move.delta)
-            shot.start = move.new_start
-            shot.end = move.new_end
+            objects = _objects(shots_by_id[same[0].shot_id])
+            move_keys(objects, lo, _capped(hi), delta, over=True, **window)
+            _audio(same, delta)
+            for move in same:
+                if progress_callback:
+                    progress_callback(done, total, f"Applying shot: {move.shot_id}")
+                done += 1
+                shot = shots_by_id[move.shot_id]
+                shot.start, shot.end = move.new_start, move.new_end
 
         # Phase 2 — land parked shots at their final positions.
         for i, shot_id in enumerate(plan.parked):
@@ -205,12 +205,7 @@ class ShotApply:
                 lo_open=move.env_lo_open,
                 hi_closed=move.env_hi_closed,
             )
-            _audio(
-                move,
-                move.env_start + park,
-                _capped(move.env_end) + park,
-                move.delta - park,
-            )
+            _audio([move], move.delta - park, park)
             shot.start = move.new_start
             shot.end = move.new_end
 

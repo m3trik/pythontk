@@ -49,21 +49,19 @@ class ForeignSceneHost(Protocol):
     def scene_project_root(self) -> Optional[str]:
         """The open scene's project folder, or None where it has none."""
 
-    def land_channels(self, section: Mapping[str, Any], resolve: Callable[[str], Optional[str]]) -> int:
-        """Key the custom attributes a ``shots`` section states on the nodes
-        *resolve* names; the nodes keyed."""
-
     def receive_sections(
         self,
         manifest: Any,
         *,
         resolve: Callable[[str], Optional[str]],
         source: str,
+        place: bool,
         converted: Callable[[str], bool],
         stand_in: Optional[Callable[[str], Optional[str]]],
     ) -> Any:
-        """Land a manifest's records in the open scene (``RecordTransfer.receive``);
-        the crossing's context (``ptk.TransferContext``)."""
+        """Land a manifest's records in the open scene (``RecordTransfer.receive``), which
+        takes the sent one's *place* or has a life of its own; the crossing's context
+        (``ptk.TransferContext``)."""
 
     def resolver(self, imported: List[Any]) -> Callable[[str], Optional[str]]:
         """A name the manifest gives -> the imported node it landed as, or None;
@@ -105,19 +103,16 @@ class PureForeignSceneHost:
         return None
 
     @staticmethod
-    def land_channels(section: Mapping[str, Any], resolve: Callable[[str], Optional[str]]) -> int:
-        return 0
-
-    @staticmethod
     def receive_sections(
         manifest: Any,
         *,
         resolve: Callable[[str], Optional[str]],
         source: str,
+        place: bool,
         converted: Callable[[str], bool],
         stand_in: Optional[Callable[[str], Optional[str]]],
     ) -> Any:
-        return ptk.TransferContext(rename=resolve, source=source, adapters={"converted": converted, "stand_in": stand_in})
+        return ptk.TransferContext(rename=resolve, source=source, place=place, adapters={"converted": converted, "stand_in": stand_in})
 
     @staticmethod
     def resolver(imported: List[Any]) -> Callable[[str], Optional[str]]:
@@ -161,12 +156,30 @@ class _ForeignSceneImportInternal:
 
     @staticmethod
     def _child_path(path: Any) -> str:
-        """*path* as the conversion's script spells it."""
+        """A hook. *path* as the conversion's script spells it."""
         return ptk.ScriptTemplate.child_path(str(path))
 
-    def _bake_options(self, src: str, project: str) -> Dict[str, Any]:
-        """What ``render_bake_script`` takes beyond the shared arguments."""
+    def _bake_options(self, media: str, project: str) -> Dict[str, Any]:
+        """A hook. What ``render_bake_script`` takes beyond the shared arguments: *media* is
+        where what the scene holds with no file of its own goes, *project* the root of the
+        project the file is for."""
         return {}
+
+    def _media_options(self, media: str) -> Dict[str, Any]:
+        """A hook. What :meth:`ForeignSceneImport.convert` takes where the file it writes
+        stays, *media* being where its own images go."""
+        return {}
+
+    def _host_makes(self, path: str) -> Sequence[str]:
+        """A hook. What an import of the file at *path*, this application's own as the other
+        one wrote it, makes here that no file states, each as a log says it."""
+        return ()
+
+    @classmethod
+    def stamp_bake_info(cls, baked_path: str, info: Mapping[str, str]) -> None:
+        """A hook. Write the record *info* into the file at *baked_path*, with this
+        application not run: what a conversion that is its own file needs."""
+        raise NotImplementedError
 
     def _bake_path(self, slot: str) -> str:
         """The bake at *slot* as this application opens it."""
@@ -176,13 +189,6 @@ class _ForeignSceneImportInternal:
     @staticmethod
     def _absolute(path: Any) -> str:
         return os.path.abspath(os.path.expanduser(os.path.expandvars(str(path))))
-
-    @staticmethod
-    def _rig_mode_opts(script_opts: Dict[str, Any], rig_mode: str) -> None:
-        """Put *rig_mode* among the options a conversion is made with and cached by."""
-        if rig_mode not in ptk.RIG_MODES:
-            raise ValueError(f"rig_mode must be one of {ptk.RIG_MODES}, not {rig_mode!r}")
-        script_opts["rig_mode"] = rig_mode
 
     @staticmethod
     def _stage_progress(
@@ -232,6 +238,11 @@ class ForeignSceneImport(LoggingMixin, _ForeignSceneImportInternal):
     #: This application's toolkit, and the other's (an import name is its pip name).
     HOST_PACKAGE: str = ""
     APP_PACKAGE: str = ""
+    #: The other application's key (``AppSpec.key``), for a conversion made on another machine
+    #: (:attr:`run_on`); empty where what one of its scenes reads cannot be told without it.
+    APP_KEY: str = ""
+    #: The machine whose application converts (:meth:`machines`); empty: this one's.
+    run_on: str = ""
     #: Child-process arguments before the script, per application.
     APP_ARGS: Tuple[str, ...] = ()
     HOST_ARGS: Tuple[str, ...] = ()
@@ -242,14 +253,19 @@ class ForeignSceneImport(LoggingMixin, _ForeignSceneImportInternal):
     #: The scripts the two children run.
     IMPORT_TEMPLATE: Optional[Path] = None
     BAKE_TEMPLATE: Optional[Path] = None
-    #: The extension of what a conversion writes.
+    #: The extension of what a conversion writes. One that is :attr:`BAKE_EXTENSION` too is
+    #: this application's own file: nothing here opens it again only to save it.
     PAYLOAD: str = ".ma"
+    #: The choices of a transfer an import here takes (``ptk.TransferOptions``).
+    OPTIONS: Tuple[str, ...] = ptk.TransferOptions.names()
     #: Whether a conversion is the whole scene in the other application's own words, and
     #: the options that shape it are its reader's; else the conversion takes them.
     READER_SHAPES: bool = False
     #: The conversion cache's name under the temp root, and how long one is kept.
     CONVERSION_STORE: str = ""
     CONVERSION_MAX_AGE_DAYS: int = 7
+    #: What the file of a cached conversion's warnings adds to its name.
+    WARNINGS: str = ".warnings.json"
     #: The bake's format; its store's name in a project's cache; the record fields
     #: that hold the source it was made from and that source's content key.
     BAKE_EXTENSION: str = ""
@@ -264,11 +280,12 @@ class ForeignSceneImport(LoggingMixin, _ForeignSceneImportInternal):
     #: The scene files a purge scans for the bakes they name.
     BAKE_USER_EXTENSIONS: Tuple[str, ...] = ()
 
-    #: How a conversion's baked keys are reduced unless told otherwise: a level its
-    #: host's key reduction names (:meth:`ForeignSceneHost.normalize_optimize_level`).
-    #: A baked channel arrives with a key per frame; ``"extremes"`` keeps the keys
-    #: that define each curve's shape.
-    REDUCE_KEYS_DEFAULT: str = "extremes"
+    #: How a conversion's baked keys are reduced unless told otherwise: not at all.
+    #: A transfer lands every key it carries; thinning is asked for, as a level its
+    #: host's key reduction names (:meth:`ForeignSceneHost.normalize_optimize_level`;
+    #: ``True`` its default, Optimize Keys'), by the sender's choice "Bake to keys +
+    #: optimize" (:data:`REDUCE_KEYS_PARAM`).
+    REDUCE_KEYS_DEFAULT: Optional[str] = None
     #: The largest deviation that reduction may leave on any curve, in the curve's
     #: own units. Absolute: measured on a production conversion, a bound relative
     #: to each curve's amplitude left one translation 0.125 off, while this kept
@@ -291,6 +308,11 @@ class ForeignSceneImport(LoggingMixin, _ForeignSceneImportInternal):
         self.logger.setLevel(log_level)
         self._toolkit_path = toolkit_path
 
+    @classmethod
+    def machines(cls) -> List[str]:
+        """The machines :attr:`run_on` may name: those this user named that have the other application."""
+        return ptk.RemoteApp.machines(cls.APP_KEY) if cls.APP_KEY else []
+
     @property
     def toolkit(self) -> "ptk.ChildPackages":
         """The other application's toolkit, which opens and writes its scenes there:
@@ -303,7 +325,7 @@ class ForeignSceneImport(LoggingMixin, _ForeignSceneImportInternal):
         it, this computer has none and a fetch would bring it: what a person is asked about.
         Where this side's reader shapes the scene (:attr:`READER_SHAPES`) the toolkit is used
         where it is, and never asked for."""
-        needed = (None if self.READER_SHAPES else self.toolkit, self.module)
+        needed = (None if self.READER_SHAPES else self.toolkit, None if self.run_on else self.module)
         toolkit, module = (part if part is not None and part.fetchable else None for part in needed)
         return toolkit, module
 
@@ -312,6 +334,29 @@ class ForeignSceneImport(LoggingMixin, _ForeignSceneImportInternal):
         """The other application as a Python package, which this one's own Python opens a
         scene with where the application is not installed; ``None`` where nothing needs it."""
         return None
+
+    # -------------------------------------------------------------- options
+    @classmethod
+    def _options(cls, **asked: Any) -> Dict[str, Any]:
+        """The transfer's options (:attr:`OPTIONS`) as *asked*, each other at its default;
+        one there is not is refused here, before anything runs."""
+        options = ptk.TransferOptions.read(asked, cls.OPTIONS)
+        options["reduce_keys"] = cls.SCENE_HOST.normalize_optimize_level(options["reduce_keys"])
+        return options
+
+    @classmethod
+    def _conversion_options(cls, options: Mapping[str, Any]) -> Dict[str, Any]:
+        """Those of *options* a conversion acts on: none where the reader shapes the scene
+        (:attr:`READER_SHAPES`), else each but what this application alone makes."""
+        return {} if cls.READER_SHAPES else {name: value for name, value in options.items() if name not in ptk.TransferOptions.made()}
+
+    @classmethod
+    def _reader_options(cls, src: str, options: Mapping[str, Any]) -> Dict[str, Any]:
+        """Those of *options* the reader of *src*'s file acts on: all where it shapes the other
+        application's scene (:attr:`READER_SHAPES`), else what this one alone makes."""
+        if cls.READER_SHAPES and src.lower().endswith(tuple(cls.SCENE_EXTENSIONS)):
+            return dict(options)
+        return {name: value for name, value in options.items() if name in ptk.TransferOptions.made()}
 
     # ------------------------------------------------------------ discovery
     @classmethod
@@ -364,24 +409,22 @@ class ForeignSceneImport(LoggingMixin, _ForeignSceneImportInternal):
         src_path: str,
         out_path: str,
         *,
-        include_animation: bool = True,
-        rig_mode: str = "auto",
         up_axis: str = "y",
         placeholders: Optional[Mapping[str, str]] = None,
+        **options: Any,
     ) -> str:
         """The conversion's script (exposed for tests and preview).
 
         Parameters:
             src_path: The scene to convert.
             out_path: The file to write.
-            include_animation: Carry the animation.
-            rig_mode: How the rig logic travels (:data:`pythontk.RIG_MODES`), as a
-                send's does: the same writer runs.
             up_axis: Which axis is up in the session the file is for, where the format
                 keeps none of its own.
             placeholders: What this host's template takes beyond these.
+            **options: The transfer's (:attr:`OPTIONS`, ``ptk.TransferOptions``). The writer
+                acts on its own; what is left to the file's reader changes nothing here.
         """
-        self._rig_mode_opts({}, rig_mode)
+        params = ptk.TransferOptions.params(self._conversion_options(self._options(**options)))
         return ptk.ScriptTemplate.render_template(
             self.IMPORT_TEMPLATE,
             {
@@ -391,13 +434,7 @@ class ForeignSceneImport(LoggingMixin, _ForeignSceneImportInternal):
                 "TOOLKITS": ptk.ScriptTemplate.import_text(
                     {**(self.module.roots() if self._reads() else {}), **self.toolkit.roots()}
                 ),
-                "PARAMS": repr(
-                    {
-                        "RIG_MODE": rig_mode,
-                        "INCLUDE_ANIMATION": bool(include_animation),
-                        "UP_AXIS": up_axis,
-                    }
-                ),
+                "PARAMS": repr({**params, "UP_AXIS": up_axis}),
                 **(placeholders or {}),
             },
         )
@@ -409,11 +446,11 @@ class ForeignSceneImport(LoggingMixin, _ForeignSceneImportInternal):
         *,
         timeout: Optional[float] = None,
         on_output: Optional[Callable[[Optional[str]], Optional[bool]]] = None,
-        **script_opts: Any,
+        **options: Any,
     ) -> "ptk.ScriptRunResult":
         """Have *src_path* written to *out_path* in a fresh headless process
-        (blocking): the other application's, or this one's own Python with the other as
-        a package (:attr:`module`).
+        (blocking): the other application's, here or on the machine :attr:`run_on` names,
+        or this one's own Python with the other as a package (:attr:`module`).
 
         Parameters:
             src_path: One of its scenes (:attr:`SCENE_EXTENSIONS`).
@@ -425,7 +462,7 @@ class ForeignSceneImport(LoggingMixin, _ForeignSceneImportInternal):
                 (:meth:`pythontk.ScriptRunner.run_script_to_artifact`): the script
                 prints :class:`pythontk.ProgressRelay` markers into it, and
                 returning ``False`` stops the run.
-            **script_opts: :meth:`render_script`'s.
+            **options: :meth:`render_script`'s.
         """
         src = self._absolute(src_path)
         if not os.path.isfile(src):
@@ -436,14 +473,13 @@ class ForeignSceneImport(LoggingMixin, _ForeignSceneImportInternal):
             )
         name = os.path.basename(src)
         read = self._reads()
-        exe = ptk.AppLauncher.companion_python() if read else self._app_executable()
-        self.logger.info(
-            f"Reading {name} in the background ({self.APP}{' as a package' if read else ''}, with no window)..."
-        )
+        exe = ptk.AppLauncher.companion_python() if read else self._placed(src, options) if self.run_on else self._app_executable()
+        where = " as a package" if read else f" on {self.run_on}" if self.run_on else ""
+        self.logger.info(f"Reading {name} in the background ({self.APP}{where}, with no window)...")
         with ptk.ScriptRunner.readable_failure(f"{name} could not be read by {self.APP}", self.logger):
             result = (self._run_read_script if read else self._run_script)(
                 exe,
-                self.render_script(src, out_path, **script_opts),
+                self.render_script(src, out_path, **options),
                 artifact=out_path,
                 timeout=timeout,
                 env=self._app_env(),
@@ -453,13 +489,26 @@ class ForeignSceneImport(LoggingMixin, _ForeignSceneImportInternal):
             f"Converted in {result.duration:.1f}s "
             f"({os.path.getsize(result.artifact) // 1024} KB)."
         )
-        for warning in result.warnings:  # what only the child saw
-            self.logger.warning(f"{name}: {warning}")
+        self._repeat(name, result.warnings)
         return result
+
+    def _placed(self, src: str, options: Mapping[str, Any]) -> "ptk.RemoteApp":
+        """The other application on the machine :attr:`run_on` names, told what the conversion of
+        *src* needs of this one: the scene, the folders its *options* name (it writes to those) and
+        the toolkit."""
+        app = ptk.RemoteApp(self.run_on, self.APP_KEY).reading(src).importing(self.toolkit.roots())
+        if app.refusal:
+            raise RuntimeError(app.refusal)
+        return app.writing(*(value for value in options.values() if isinstance(value, str) and os.path.isabs(value)))
+
+    def _repeat(self, name: str, warnings: Iterable[str]) -> None:
+        """Say what only the child that read or made the file *name* saw of it."""
+        for warning in warnings:
+            self.logger.warning(f"{name}: {warning}")
 
     def _reads(self) -> bool:
         """Whether this application's own Python opens the scenes (:attr:`module`)."""
-        module = self.module
+        module = None if self.run_on else self.module
         return (
             module is not None
             and bool(module.roots())
@@ -472,13 +521,15 @@ class ForeignSceneImport(LoggingMixin, _ForeignSceneImportInternal):
         return self.HOST if self._reads() else self.APP
 
     @classmethod
-    def _cache_key(cls, src: str, script_opts: Dict[str, Any]) -> str:
+    def _cache_key(cls, src: str, options: Mapping[str, Any]) -> str:
         """The conversion's identity: the scene (path, mtime, size), the options
         that shape the artifact and the code that runs (:meth:`conversion_code`),
-        so a fix is never answered by a payload made before it."""
+        so a fix is never answered by a payload made before it. Not the machine
+        (:attr:`run_on`): one file gives one result, and a conversion that would
+        read other files elsewhere is refused there."""
         return ptk.CachedArtifact.key(
-            sorted(script_opts.items()),
-            cls.conversion_code(at=script_opts.get("toolkit")),
+            sorted(options.items()),
+            cls.conversion_code(at=options.get("toolkit")),
             ptk.HandoffManifest.VERSION,
             ptk.HandoffManifest.SPEC.stamp(),  # each section's version: one moved is another payload
             files=[src],
@@ -487,15 +538,21 @@ class ForeignSceneImport(LoggingMixin, _ForeignSceneImportInternal):
     def _cached(
         self, src: str, key: str, convert: Callable[[str], Any], use_cache: bool, extension: str
     ) -> "ptk.CachedArtifact.Result":
-        """*convert*'s file of *src* under *key*, made on a miss."""
-        return ptk.CachedArtifact(
+        """*convert*'s file of *src* under *key*, made on a miss. What the conversion warned
+        of is kept with it (:attr:`WARNINGS`) and said again where the file is reused: it
+        lacks the same."""
+
+        def made(out: str) -> None:
+            warnings = getattr(convert(out), "warnings", None)
+            if warnings:
+                ptk.FileUtils.write_json(out + self.WARNINGS, warnings, indent=None)
+
+        got = ptk.CachedArtifact(
             self.CONVERSION_STORE, extension=extension, max_age_days=self.CONVERSION_MAX_AGE_DAYS
-        ).get(
-            key,
-            convert,
-            sidecars=(ptk.HandoffManifest.SUFFIX,),
-            use_cache=use_cache and os.path.isfile(src),
-        )
+        ).get(key, made, sidecars=(self.WARNINGS,), use_cache=use_cache and os.path.isfile(src))
+        if got.hit:
+            self._repeat(os.path.basename(src), ptk.FileUtils.read_json(got.path + self.WARNINGS, []))
+        return got
 
     def _cached_conversion(
         self,
@@ -503,20 +560,20 @@ class ForeignSceneImport(LoggingMixin, _ForeignSceneImportInternal):
         *,
         use_cache: bool,
         timeout: Optional[float],
-        script_opts: Dict[str, Any],
+        options: Mapping[str, Any],
         on_output: Optional[Callable[[Optional[str]], Optional[bool]]] = None,
+        **session: Any,
     ) -> "ptk.CachedArtifact.Result":
-        """The cached conversion of *src*, shared by ``import_scene`` and
-        :meth:`bake_scene`: a scene already imported bakes without a second launch
-        of the other application. *on_output* only ever sees a miss."""
+        """The cached conversion of *src* by *options* (:meth:`_options`), shared by
+        ``import_scene`` and :meth:`bake_scene`: a scene already imported bakes without a
+        second launch of the other application. *session* is what :meth:`render_script` takes
+        of the open scene. *on_output* only ever sees a miss."""
         named = {"toolkit": self._toolkit_path} if self._toolkit_path else {}
-        script_opts = {} if self.READER_SHAPES else script_opts
+        asked = {**self._conversion_options(options), **session}
         return self._cached(
             src,
-            self._cache_key(src, {**script_opts, **named}),
-            lambda out: self.convert(
-                src, out, timeout=timeout, on_output=on_output, **script_opts
-            ),
+            self._cache_key(src, {**asked, **named}),
+            lambda out: self.convert(src, out, timeout=timeout, on_output=on_output, **asked),
             use_cache,
             self.PAYLOAD,
         )
@@ -549,25 +606,16 @@ class ForeignSceneImport(LoggingMixin, _ForeignSceneImportInternal):
         return imported
 
     # --------------------------------------------------- landing the sections
-    def _read_manifest(self, payload_path: str) -> "ptk.Sidecar":
-        """The manifest of *payload_path*.
-
-        Raises:
-            RuntimeError: It is of a version this reader does not read: a setup to
-                fix, never a scene landed without what its manifest held.
-        """
-        manifest = ptk.HandoffManifest.read(payload_path)
-        if manifest.refused:
-            raise RuntimeError(manifest.refused)
-        if manifest.unreadable:
-            # Not fatal: the payload's geometry still lands.
-            self.logger.warning(f"Unreadable manifest {manifest.path}; its sections are skipped.")
-        return manifest
-
     @classmethod
     def _adopts(cls, scene_settings: Union[bool, str]) -> bool:
         """Whether the open scene takes the source's clock (``ptk.SceneLanding.adopts``)."""
         return ptk.SceneLanding.adopts(scene_settings, cls.SCENE_HOST.scene_has_content)
+
+    @classmethod
+    def _takes_place(cls, scene_settings: Union[bool, str]) -> bool:
+        """Whether the open scene takes the source's place: it takes its clock, or holds
+        nothing a person made. Asked before the import, as :meth:`_adopts` is."""
+        return cls._adopts(scene_settings) or cls._adopts("auto")
 
     def _apply_scene_manifest(self, manifest: Any = None) -> Dict[str, Any]:
         """Adopt the source scene's time setup, the manifest's ``scene`` section.
@@ -591,32 +639,13 @@ class ForeignSceneImport(LoggingMixin, _ForeignSceneImportInternal):
         )
         return settings
 
-    def _key_custom_attributes(
-        self, manifest: Any, imported: List[Any], resolve: Optional[Callable[[str], Optional[str]]] = None
-    ) -> int:
-        """Key the imported nodes' custom attributes from the ``shots`` section's
-        channels (the shot store's ``land_channels``), before the rig, which may
-        read one; returns the nodes keyed. :meth:`_apply_scene_data` then lands the
-        section's shots without them.
-
-        Parameters:
-            manifest: The ``ptk.HandoffManifest``, or its payload's path.
-            imported: What the import created.
-            resolve: ``resolve(name)``: the imported node a name of the document landed
-                as, from an importer that made each node itself and so knows; by default
-                the host's reading of the names it finds (:meth:`ForeignSceneHost.resolver`).
-        """
-        section = ptk.HandoffManifest.of(manifest).get(ptk.HandoffManifest.SHOTS)
-        keyed = self.SCENE_HOST.land_channels(section or {}, resolve=resolve or self.SCENE_HOST.resolver(imported))
-        self.logger.info(f"Keyed the custom attributes of {keyed} node(s).")
-        return keyed
-
     def _apply_scene_data(
         self,
         manifest: Any,
         imported: List[Any],
         resolve: Optional[Callable[[str], Optional[str]]] = None,
         stand_in: Optional[Callable[[str], Optional[str]]] = None,
+        place: bool = False,
     ) -> "ptk.TransferContext":
         """Land the source scene's records -- the ``shots`` section and the generic
         ``records`` one -- in this scene (:meth:`ForeignSceneHost.receive_sections` over
@@ -636,12 +665,15 @@ class ForeignSceneImport(LoggingMixin, _ForeignSceneImportInternal):
                 which holds it inside itself, from an importer that made each node itself
                 and so knows; by default the host's reading of the names it finds
                 (:meth:`ForeignSceneHost.resolver`, :meth:`ForeignSceneHost.stand_in`).
+            place: Whether the open scene takes the source's place: what the source's tools
+                keep for it alone lands then too (``SceneRecords.HELD``).
         """
         manifest = ptk.HandoffManifest.of(manifest)
         ctx = self.SCENE_HOST.receive_sections(
             manifest,
             resolve=resolve or self.SCENE_HOST.resolver(imported),
             source=os.path.basename(manifest.payload_path or ""),
+            place=place,
             converted=self.SCENE_HOST.is_root(imported),
             stand_in=stand_in or self.SCENE_HOST.stand_in(imported),
         )
@@ -660,7 +692,6 @@ class ForeignSceneImport(LoggingMixin, _ForeignSceneImportInternal):
         timeout: Optional[float] = None,
         on_output: Optional[Callable[[Optional[str]], Optional[bool]]] = None,
         info: Optional[Mapping[str, str]] = None,
-        reduce_keys: Union[bool, str, None] = None,
         name: Optional[str] = None,
         **options: Any,
     ) -> "ptk.ScriptRunResult":
@@ -679,9 +710,7 @@ class ForeignSceneImport(LoggingMixin, _ForeignSceneImportInternal):
         ):
             result = self._run_bake_script(
                 exe,
-                self.render_bake_script(
-                    src, out_path, info=info, reduce_keys=reduce_keys, **options
-                ),
+                self.render_bake_script(src, out_path, info=info, **options),
                 artifact=out_path,
                 timeout=timeout,
                 env=self._host_env(),
@@ -691,6 +720,7 @@ class ForeignSceneImport(LoggingMixin, _ForeignSceneImportInternal):
             f"Converted to {self.BAKE_EXTENSION} in {result.duration:.1f}s "
             f"({os.path.getsize(result.artifact) // 1024} KB)."
         )
+        self._repeat(name, result.warnings)
         return result
 
     def bake_scene(
@@ -700,18 +730,19 @@ class ForeignSceneImport(LoggingMixin, _ForeignSceneImportInternal):
         use_cache: bool = True,
         timeout: Optional[float] = None,
         progress: Optional[Callable[..., Optional[bool]]] = None,
-        rig_mode: str = "auto",
+        rig_mode: str = "rig",
         project: Optional[str] = None,
         reduce_keys: Union[bool, str, None] = REDUCE_KEYS_DEFAULT,
-        **script_opts: Any,
+        **options: Any,
     ) -> str:
         """Bake *src_path* into this application's own format in the project's bake
         cache and return its path: the file to reference or link.
 
-        A scene of the other application is converted first (the cached conversion
-        ``import_scene`` uses), then baked; a source that is a bake's own input
-        (:attr:`DIRECT_EXTENSIONS`) goes straight to the bake. Every row is then
-        referenced as a native scene, whichever application it came from.
+        A scene of the other application is converted first, then baked; a source that is a
+        bake's own input (:attr:`DIRECT_EXTENSIONS`) goes straight to the bake, and a
+        conversion that is this application's own file already (:attr:`PAYLOAD`) is the bake,
+        opened here only for what no file states of it (:meth:`_host_makes`) or is asked for.
+        Every row is then referenced as a native scene, whichever application it came from.
 
         The bake is a permanent project file, since a saved scene names it:
         :meth:`bake_dir`, never age-swept. One slot per source
@@ -738,48 +769,35 @@ class ForeignSceneImport(LoggingMixin, _ForeignSceneImportInternal):
                 scene's (:meth:`ForeignSceneHost.scene_project_root`).
             reduce_keys: How the bake's per-frame keys are reduced before the save;
                 falsy keeps them. An unknown level raises before anything runs.
-            **script_opts: The conversion's options (``include_animation``).
+            **options: Any other of the transfer's (:attr:`OPTIONS`, ``ptk.TransferOptions``).
 
         Raises:
             RuntimeError: No project resolves (nothing is written to temp instead).
+            TypeError: An option there is not.
         """
         src = self._bake_source(src_path)
-        level = self.SCENE_HOST.normalize_optimize_level(reduce_keys)
-        self._rig_mode_opts(script_opts, rig_mode)
+        options = self._options(rig_mode=rig_mode, reduce_keys=reduce_keys, **options)
         root = self._bake_project(project)
         bakes = self._bakes()
-        key = self._bake_key(src, script_opts, level)
-        last = 0 if self.is_direct(src) else 1
-        relay = ptk.ProgressRelay(progress, stages=last + 1)
+        key = self._bake_key(src, options)
+        relay = ptk.ProgressRelay(progress, stages=self._stages(src))
         if use_cache:
             current = bakes.current(src, root, key)
             if current is not None:
-                relay.report(last, 1, 1, f"{self.HOST}: reused the project's converted file")
+                relay.report(relay.stages, 1, 1, f"{self.HOST}: reused the project's converted file")
                 self.logger.info(f"Reused the project's {self.BAKE_EXTENSION} of {src_path}: {current}")
                 return self._bake_path(current)
 
-        # Made in scratch under the temp root and only then moved into the slot (a
-        # killed bake never leaves half of one), carrying the record of its source.
-        with self._transfer_of(
-            src, relay, use_cache=use_cache, timeout=timeout, script_opts=script_opts
-        ) as path:
-            slot = bakes.write(
-                src,
-                root,
-                lambda out, info: self.bake(
-                    path,
-                    out,
-                    timeout=timeout,
-                    on_output=relay.reader(last, self.HOST),
-                    info=info,
-                    reduce_keys=level,
-                    name=os.path.basename(src),
-                    **self._bake_options(src, root),
-                    **self._scene_options(src, script_opts),
-                ),
-                key=key,
-            )
-        relay.report(last, 1, 1, f"{self.HOST}: converted")
+        home = ptk.Workspace.load(root)
+        slot = bakes.write(
+            src,
+            root,
+            lambda out, info: self._make(
+                src, out, relay, options, home=home, media=home.media_dir(src), use_cache=use_cache, timeout=timeout, info=info
+            ),
+            key=key,
+        )
+        relay.report(relay.stages, 1, 1, f"{self.HOST}: converted")
         self.logger.info(f"Converted {src_path} -> {slot}")
         return self._bake_path(slot)
 
@@ -791,53 +809,136 @@ class ForeignSceneImport(LoggingMixin, _ForeignSceneImportInternal):
         use_cache: bool = True,
         timeout: Optional[float] = None,
         progress: Optional[Callable[..., Optional[bool]]] = None,
-        rig_mode: str = "auto",
+        rig_mode: str = "rig",
         reduce_keys: Union[bool, str, None] = REDUCE_KEYS_DEFAULT,
-        **script_opts: Any,
+        **options: Any,
     ) -> str:
         """A file in, a file out: the other application's scene at *src_path* written
         as this application's own, and its path returned.
 
-        What :meth:`bake_scene` makes, put where it is asked for: no project is
-        needed, no open scene is read or touched, and it runs from any Python this
-        toolkit is in (:meth:`main` is its command line).
+        No project is needed, no open scene is read or touched, and it runs from any Python
+        this toolkit is in (:meth:`main` is its command line). A conversion that is this
+        application's own file already (:attr:`PAYLOAD`) is the file: the same one with this
+        application on this machine or without it, run only for what it alone makes where
+        that is asked for (``ptk.TransferOptions.made``).
 
         Parameters:
             src_path: A scene (:attr:`SCENE_EXTENSIONS`) or a direct source.
             out_path: The file to write (:attr:`BAKE_EXTENSION`), replaced where it
                 exists; default: beside the source, under its name.
-            use_cache, timeout, progress, rig_mode, reduce_keys, **script_opts: As
-                :meth:`bake_scene`.
+            use_cache: Read a cached conversion again; where the conversion is the file
+                asked for, there is none to read and it is written anew.
+            timeout, progress, rig_mode, reduce_keys, **options: As :meth:`bake_scene`.
         """
         src = self._bake_source(src_path)
         out = self._absolute(out_path or os.path.splitext(src)[0] + self.BAKE_EXTENSION)
         if os.path.splitext(out)[1].lower() != self.BAKE_EXTENSION:
             raise ValueError(f"{self.HOST} writes {self.BAKE_EXTENSION}, not {out}")
-        level = self.SCENE_HOST.normalize_optimize_level(reduce_keys)
-        self._rig_mode_opts(script_opts, rig_mode)
-        last = 0 if self.is_direct(src) else 1
-        relay = ptk.ProgressRelay(progress, stages=last + 1)
-        home = os.path.dirname(out)
-        os.makedirs(home, exist_ok=True)
-        with self._transfer_of(
-            src, relay, use_cache=use_cache, timeout=timeout, script_opts=script_opts
-        ) as path, ptk.TempArtifacts(self.BAKE_STORE, policy="scoped") as scratch:
-            made = scratch.path(extension=self.BAKE_EXTENSION)
-            self.bake(
-                path,
-                made,
-                timeout=timeout,
-                on_output=relay.reader(last, self.HOST),
-                reduce_keys=level,
-                name=os.path.basename(src),
-                **self._bake_options(src, home),
-                **self._scene_options(src, script_opts),
-            )
-            # Whole, or not at all: a move onto a file that is there is a copy on Windows.
-            ptk.FileUtils.move_file(made, os.path.dirname(out), new_name=os.path.basename(out))
-        relay.report(last, 1, 1, f"{self.HOST}: written")
+        options = self._options(rig_mode=rig_mode, reduce_keys=reduce_keys, **options)
+        relay = ptk.ProgressRelay(progress, stages=self._stages(src))
+        os.makedirs(os.path.dirname(out), exist_ok=True)
+        home = ptk.Workspace.for_path(out)
+        ptk.FileUtils.atomic_write(
+            out,
+            lambda made: self._make(
+                src, made, relay, options, home=home, media=home.media_dir(out), use_cache=use_cache, timeout=timeout
+            ),
+            typed=True,
+        )
+        relay.report(relay.stages, 1, 1, f"{self.HOST}: written")
         self.logger.info(f"Converted {src_path} -> {out}")
         return self._bake_path(out)
+
+    # ------------------------------------------------------- as a file conversion
+    @classmethod
+    def file_conversions(cls) -> "ptk.ConversionTable":
+        """:meth:`convert_file` as a conversion any front end lists
+        (:class:`pythontk.FileConversions`): the other application's scene to this
+        one's, each called by its extension, as a list of files' formats calls the
+        rest. A toolkit declares it with one entry point,
+        ``<toolkit> = "<toolkit>:<Importer>.file_conversions"``.
+
+        Its settings are what becomes of a rig (:data:`pythontk.RIG_CHOICES`) and
+        whether a file already there is replaced.
+        """
+        source, target = cls.SCENE_EXTENSIONS[0][1:], cls.BAKE_EXTENSION[1:]
+        return ptk.ConversionTable(
+            {
+                source: ptk.FileFormat(cls.SCENE_EXTENSIONS[0], tuple(cls.SCENE_EXTENSIONS)),
+                target: ptk.FileFormat(cls.BAKE_EXTENSION, (cls.BAKE_EXTENSION,)),
+            },
+            (
+                ptk.ConversionStep(
+                    source,
+                    target,
+                    f"{source}_to_{target}",
+                    run=cls._convert_chosen,
+                    settings=(
+                        {
+                            "key": "rig",
+                            "kind": "choice",
+                            "label": "If Rigged",  # no scene is read before it converts: most have no rig
+                            "default": ptk.RIG_CHOICES[0].name,
+                            "tooltip": "What becomes of a scene's constraints, IK, drivers and set-driven keys. "
+                            "A scene with none converts the same whichever is set.",
+                            "choices": [
+                                (c.text.format(verb="Convert"), c.name, c.note.format(where=f"in {cls.HOST}"))
+                                for c in ptk.RIG_CHOICES
+                            ],
+                        },
+                        {
+                            "key": "overwrite",
+                            "kind": "bool",
+                            "label": "Overwrite Existing",
+                            "default": False,
+                            "tooltip": f"Replace a {cls.BAKE_EXTENSION} of the same name beside the scene. "
+                            "Off skips that scene: the file there may be the one it was made from.",
+                        },
+                    ),
+                    lacks=cls._could_download,
+                ),
+            ),
+        )
+
+    @classmethod
+    def _could_download(cls) -> List[Any]:
+        """What :attr:`lacks` names; nothing where the application that writes the
+        file is not here, which no download brings."""
+        engine = cls()
+        if not (cls._is_written() or engine._has_host()):
+            return []
+        return [part for part in engine.lacks if part is not None]
+
+    @classmethod
+    def _convert_chosen(
+        cls,
+        src: str,
+        dst: Optional[str] = None,
+        *,
+        progress: Optional[Callable[..., Optional[bool]]] = None,
+        rig: str = "rig",
+        overwrite: bool = False,
+    ) -> str:
+        """:meth:`convert_file` by a person's choices (:meth:`file_conversions`' settings).
+
+        Raises:
+            FileExistsError: *dst* is there, and *overwrite* is off.
+            FileNotFoundError: The application that writes it is not on this
+                computer (said before the scene is read, which takes minutes).
+            ValueError: *rig* names no choice.
+        """
+        choices = {choice.name: choice for choice in ptk.RIG_CHOICES}
+        if rig not in choices:
+            raise ValueError(f"No rig choice {rig!r}: {', '.join(choices)}.")
+        out = dst or os.path.splitext(src)[0] + cls.BAKE_EXTENSION
+        if not overwrite and os.path.exists(out):
+            raise FileExistsError(out)
+        engine, choice = cls(), choices[rig]
+        if not cls._is_written(src):
+            engine._host_executable()
+        return engine.convert_file(
+            src, out, progress=progress, rig_mode=choice.rig_mode, reduce_keys=choice.reduce_keys
+        )
 
     @classmethod
     def main(cls, argv: Optional[Sequence[str]] = None) -> int:
@@ -856,7 +957,7 @@ class ForeignSceneImport(LoggingMixin, _ForeignSceneImportInternal):
         )
         parser.add_argument("scene", help=f"the {cls.APP} scene")
         parser.add_argument("output", nargs="?", help=f"the {cls.BAKE_EXTENSION} to write (default: beside the scene)")
-        parser.add_argument("--rig-mode", choices=ptk.RIG_MODES, default="auto", help="how its rigs travel (default: auto)")
+        ptk.TransferOptions.add_arguments(parser, cls.OPTIONS)
         parser.add_argument("--fetch", action="store_true", help="download what reading the scene needs, where it is missing")
         args = parser.parse_args(argv)
         here = cls()
@@ -870,7 +971,7 @@ class ForeignSceneImport(LoggingMixin, _ForeignSceneImportInternal):
                 here.convert_file(
                     args.scene,
                     args.output,
-                    rig_mode=args.rig_mode,
+                    **ptk.TransferOptions.given(args, cls.OPTIONS),
                     progress=lambda _done, _of, said="": print(said, flush=True) if said else None,
                 )
             )
@@ -886,11 +987,70 @@ class ForeignSceneImport(LoggingMixin, _ForeignSceneImportInternal):
         return os.path.splitext(src)[1].lower() in cls.DIRECT_EXTENSIONS
 
     @classmethod
-    def _scene_options(cls, src: str, script_opts: Mapping) -> Dict[str, Any]:
-        """The conversion's options a bake of *src* takes itself: all of them where its reader
-        shapes the other application's scene (:attr:`READER_SHAPES`), else none."""
-        own = cls.READER_SHAPES and src.lower().endswith(tuple(cls.SCENE_EXTENSIONS))
-        return dict(script_opts) if own else {}
+    def _is_written(cls, src: str = "") -> bool:
+        """Whether a conversion of *src* (by default, of any scene) is this application's own
+        file already."""
+        return cls.PAYLOAD == cls.BAKE_EXTENSION and not cls.is_direct(src)
+
+    @classmethod
+    def _stages(cls, src: str) -> int:
+        """How many applications a bake of *src* runs one after the other."""
+        return 1 if cls.is_direct(src) or cls._is_written(src) else 2
+
+    def _has_host(self) -> bool:
+        """Whether this application is here to run (:meth:`_host_executable`)."""
+        try:
+            return bool(self._host_executable())
+        except FileNotFoundError:
+            return False
+
+    def _make(
+        self,
+        src: str,
+        out: str,
+        relay: "ptk.ProgressRelay",
+        options: Mapping[str, Any],
+        *,
+        home: "ptk.Workspace",
+        media: str,
+        use_cache: bool,
+        timeout: Optional[float],
+        info: Optional[Mapping[str, str]] = None,
+    ) -> None:
+        """Write *src* as this application's own file at *out*, which stands in the project
+        *home*: what its scene holds with no file of its own goes to *media*. With *info*, a
+        bake's record, it carries that and is finished as an import would leave it."""
+        name = os.path.basename(src)
+
+        def bake(path: str, made: str) -> None:
+            self.bake(
+                path,
+                made,
+                timeout=timeout,
+                on_output=relay.reader(relay.stages - 1, self.HOST),
+                info=info,
+                name=name,
+                **self._bake_options(media, home.root),
+                **self._reader_options(src, options),
+            )
+
+        if not self._is_written(src):
+            with self._transfer_of(src, relay, use_cache=use_cache, timeout=timeout, options=options) as path:
+                bake(path, out)
+            return
+        self.convert(
+            src, out, timeout=timeout, on_output=relay.reader(0, self._by()), **self._conversion_options(options), **self._media_options(media)
+        )
+        asked, unstated = list(ptk.TransferOptions.made(options).values()), self._host_makes(out)
+        if asked or info is not None and unstated:
+            if self._has_host():
+                ptk.FileUtils.atomic_write(out, lambda made: bake(out, made), typed=True)
+                return
+            self.logger.warning(ptk.TransferOptions.unmade(self.HOST, asked or unstated, name))
+        elif unstated:
+            self.logger.info(f"{name}: {self.HOST} makes {' and '.join(unstated)} on import alone; the file holds what stands for each.")
+        if info is not None:
+            self.stamp_bake_info(out, info)
 
     def _bake_source(self, src_path: str) -> str:
         """*src_path* in full, once it is a file a bake reads."""
@@ -910,7 +1070,7 @@ class ForeignSceneImport(LoggingMixin, _ForeignSceneImportInternal):
         *,
         use_cache: bool,
         timeout: Optional[float],
-        script_opts: Dict[str, Any],
+        options: Mapping[str, Any],
     ) -> Iterator[str]:
         """The file a bake of *src* reads: *src* itself where it is a direct source,
         else its conversion, *relay*'s first stage, its scratch gone after."""
@@ -922,7 +1082,7 @@ class ForeignSceneImport(LoggingMixin, _ForeignSceneImportInternal):
             src,
             use_cache=use_cache,
             timeout=timeout,
-            script_opts=script_opts,
+            options=options,
             on_output=relay.reader(0, by),
         )
         relay.report(0, 1, 1, f"{by}: " + ("reused the cached conversion" if conversion.hit else "converted"))
@@ -977,23 +1137,35 @@ class ForeignSceneImport(LoggingMixin, _ForeignSceneImportInternal):
         )
 
     @classmethod
-    def _bake_key(
-        cls, src: str, script_opts: Mapping = (), level: Any = REDUCE_KEYS_DEFAULT
-    ) -> str:
+    def _bake_key(cls, src: str, options: Optional[Mapping[str, Any]] = None) -> str:
         """The content key of a bake of *src* as it is now: the code that makes it
         (a direct source runs no conversion, so the other toolkit's is left out),
         the source's size and mtime (and, for a direct source, a sidecar
-        manifest's: a payload can land before its sidecar on a synced drive), the
-        key reduction and the options that shape a conversion. No path: a moved
-        project keeps it (``ptk.BakeCache.source_key``)."""
-        direct = cls.is_direct(src)
+        manifest's: a payload can land before its sidecar on a synced drive) and
+        the *options* that shape it (:meth:`_options`, each at its default). No path: a
+        moved project keeps it (``ptk.BakeCache.source_key``)."""
+        direct, options = cls.is_direct(src), cls._options() if options is None else options
         return ptk.BakeCache.source_key(
             src,
             cls.conversion_code(app=not direct),
-            sorted(dict(cls._scene_options(src, script_opts) if direct else script_opts).items()),
-            ("reduce_keys", level, cls.KEY_REDUCTION_MAX_ERROR),
+            sorted((cls._reader_options(src, options) if direct else options).items()),
+            ("reduce_keys", cls.KEY_REDUCTION_MAX_ERROR),
             companions=[ptk.HandoffManifest.path_for(src)] if direct else [],
         )
+
+    @classmethod
+    def _current_bake(cls, src_path: str, project: Optional[str] = None, **options: Any) -> Optional[str]:
+        """The project's bake of *src_path* when it holds the source as it is NOW
+        (what :meth:`bake_scene` by the same *options* would reuse), else None. A reference
+        reading any other version reads an old file, or one an older bake format made."""
+        src = cls._absolute(src_path)
+        if not os.path.isfile(src):
+            return None
+        try:
+            root = cls._bake_project(project)
+        except RuntimeError:
+            return None
+        return cls._bakes().current(src, root, cls._bake_key(src, cls._options(**options)))
 
     @classmethod
     def bake_slot(cls, src_path: str, project: Optional[str] = None) -> Optional[str]:

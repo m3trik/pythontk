@@ -11,6 +11,7 @@ Validator's proof), whose job installs it first, so a green build always ran it.
 
 import array
 import contextlib
+import hashlib
 import json
 import math
 import os
@@ -27,6 +28,7 @@ from unittest import mock
 from pythontk.audio_utils import narrator as narrator_module
 from pythontk.audio_utils.narrator import NarrationEngine, Narrator, SherpaKokoro
 from pythontk.core_utils.app_installer import AppInstaller
+from pythontk.core_utils.app_launcher import AppLauncher
 from pythontk.core_utils.operation_catalog.op_context import OpContext
 
 
@@ -173,7 +175,7 @@ class NarratorTest(unittest.TestCase):
         )
         self.assertEqual(
             lock["A01"]["sha256"],
-            Narrator._digest(os.path.join(self.out, lock["A01"]["file"])),
+            hashlib.sha256(Path(self.out, lock["A01"]["file"]).read_bytes()).hexdigest(),
         )
         self.assertEqual(
             Path(self.out, Narrator.CREDITS).read_text(encoding="utf-8"),
@@ -561,7 +563,7 @@ class SherpaKokoroTest(unittest.TestCase):
         return self.installed[name]
 
     def _run(self, cmd, **kwargs):
-        """``subprocess.run``'s stand-in: the engine writes the file it is told to."""
+        """``AppLauncher._run_child``'s stand-in: the engine writes the file it is told to."""
         self.runs.append((list(cmd), kwargs))
         _write_tone(
             next(
@@ -585,7 +587,7 @@ class SherpaKokoroTest(unittest.TestCase):
                 stack.enter_context(
                     mock.patch.object(AppInstaller, "ensure", side_effect=self._ensure)
                 )
-            stack.enter_context(mock.patch("subprocess.run", side_effect=self._run))
+            stack.enter_context(mock.patch.object(AppLauncher, "_run_child", side_effect=self._run))
             yield
 
     def _speak(self, said):
@@ -634,8 +636,10 @@ class SherpaKokoroTest(unittest.TestCase):
         """Added: 2026-11-23"""
         with (
             self._fakes(),
-            mock.patch(
-                "subprocess.run", side_effect=subprocess.TimeoutExpired("engine", 300)
+            mock.patch.object(
+                AppLauncher,
+                "_run_child",
+                side_effect=subprocess.TimeoutExpired("engine", 300),
             ),
         ):
             with self.assertRaises(RuntimeError):

@@ -25,7 +25,9 @@ two steps, each a plain-value call:
   there is blocked instead.
 
 :meth:`FileCollect.apply` does the plan's file work; repointing the readers is
-the host's. The preview and the commit derive every destination through the one
+the host's. A command a form drives calls the two by its answers, a plain dict:
+:meth:`FileCollect.plan_answers`, then :meth:`FileCollect.run_answers`. The
+preview and the commit derive every destination through the one
 :meth:`FileCollect.plan` call, so a preview cannot promise a path the commit
 would not write.
 
@@ -359,6 +361,57 @@ class FileCollect(LoggingMixin):
             keep=self.host.read_elsewhere(nodes) or (),
             flat=flat,
         )
+
+    @staticmethod
+    def read_answers(answers: Mapping[str, Any]) -> Tuple[str, str, str]:
+        """``(source_dir, dest_dir, mode)`` of a Collect's *answers*, a dict by
+        those names. The mode is normalized HERE: one read straight off a combo
+        ("Copy" / "Move") has to mean the same thing on every path in."""
+        mode = "move" if str(answers.get("mode", "")).lower() == "move" else "copy"
+        return answers.get("source_dir") or "", answers.get("dest_dir") or "", mode
+
+    def plan_answers(
+        self,
+        nodes: Iterable[Any],
+        answers: Mapping[str, Any],
+        walk: Optional[Callable[[Any], Callable[[List[str], str], List[str]]]] = None,
+        choices: Optional[Mapping[Hashable, str]] = None,
+        kind: str = "file",
+        extra: Optional[Callable[[str, str, str], Iterable[Mapping[str, Any]]]] = None,
+        progress: Optional[Callable[[str], Any]] = None,
+    ) -> List[Dict[str, Any]]:
+        """:meth:`plan_nodes` by a form's *answers* (:meth:`read_answers`): the
+        ONE call a preview and its commit both take their rows from.
+
+        Parameters:
+            nodes: The readers, in order.
+            answers: ``source_dir`` (where an unresolved reader's file is
+                searched for), ``dest_dir``, ``mode`` (``"Copy"`` / ``"Move"``,
+                any case).
+            walk: ``walk(tick)`` -> the search's walk (:meth:`entries`'
+                *find_files*), given *progress*'s callback to tick; default
+                :meth:`FileDependencies.find_files`.
+            choices: The picks (:meth:`plan`).
+            kind: The kind of *nodes*' rows (``"texture"``).
+            extra: ``extra(source_dir, dest_dir, mode)`` -> more entries to plan
+                beside them -- a host's own records (lightmaps).
+            progress: ``progress(text)`` -> a context manager yielding a
+                ``callback(done, total)`` for the search; ``None``: none.
+
+        Returns:
+            :meth:`plan`'s rows.
+        """
+        source_dir, dest_dir, mode = self.read_answers(answers)
+        with self._progress(progress, f"Searching {source_dir or 'the paths'}…") as tick:
+            return self.plan_nodes(
+                nodes,
+                dest_dir,
+                search_dir=source_dir,
+                find_files=walk(tick) if walk else None,
+                choices=choices,
+                kind=kind,
+                extra=extra(source_dir, dest_dir, mode) if extra else (),
+            )
 
     @staticmethod
     def row_key(row: Mapping[str, Any]) -> Tuple[str, Any]:
@@ -754,6 +807,19 @@ class FileCollect(LoggingMixin):
         self.host.repath(landed)
         self._say(self.unresolved(rows))
         return True
+
+    def run_answers(
+        self, rows: Iterable[Dict[str, Any]], answers: Mapping[str, Any], **how: Any
+    ) -> bool:
+        """:meth:`run` over *rows* (:meth:`plan_answers`', or a preview's with its
+        picks applied) by the form's *answers* they were planned by
+        (:meth:`read_answers`).
+
+        Parameters:
+            how: :meth:`run`'s ``dry_run``, ``copy`` and ``progress``.
+        """
+        source_dir, dest_dir, mode = self.read_answers(answers)
+        return self.run(rows, dest_dir, mode=mode, search_dir=source_dir, **how)
 
     @classmethod
     def problems(

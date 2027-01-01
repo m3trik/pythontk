@@ -21,15 +21,15 @@ class TestRenderEffectsRecord(unittest.TestCase):
     def test_it_is_the_render_effects_records_shape(self):
         self.assertIs(SceneRecords.shape(SceneRecords.VISIBILITY), RenderEffectsRecord)
 
-    def test_version_3_states_each_curve_per_take(self):
-        """v3: the curves ride the record, one per channel per take, each key
+    def test_version_4_states_each_curve_per_take(self):
+        """The curves ride the record, one per channel per take, each key
         ``[seconds from the take's start, value, "step" | "linear"]``; a track
         and a material entry keep only their settings (the curves name the
-        channels)."""
-        self.assertEqual(SceneRecords.VISIBILITY.version, 3)
+        channels), and each points at its node by the id beside its name (v4)."""
+        self.assertEqual(SceneRecords.VISIBILITY.version, 4)
         self.assertEqual(
             set(RenderEffectsTrack.json_schema()["properties"]),
-            {"node", "highlight_color", "highlight_color_dim"},
+            {"node", "node_id", "highlight_color", "highlight_color_dim"},
         )
         self.assertEqual(
             set(RenderEffectsMaterial.json_schema()["properties"]),
@@ -37,7 +37,7 @@ class TestRenderEffectsRecord(unittest.TestCase):
         )
         self.assertEqual(
             set(RenderEffectsCurve.json_schema()["properties"]),
-            {"clip", "target", "channel", "keys"},
+            {"clip", "target", "target_id", "channel", "keys"},
         )
         self.assertEqual(
             set(RenderEffectsRecord.json_schema()["properties"]),
@@ -48,7 +48,7 @@ class TestRenderEffectsRecord(unittest.TestCase):
         """A curve's channel is one the record knows, and its keys run forward
         in time from 0, each with its segment's interpolation."""
         good = {
-            "version": 3,
+            "version": 4,
             "tracks": [],
             "curves": [
                 {"clip": "A01", "target": "DOOR", "channel": "opacity",
@@ -62,10 +62,10 @@ class TestRenderEffectsRecord(unittest.TestCase):
             [[0.0, 1.0, "cubic"], [1.0, 0.0, "linear"]],  # not a word the record knows
             [[0.0, 1.0]],  # no interpolation
         ):
-            bad = {"version": 3, "tracks": [], "curves": [
+            bad = {"version": 4, "tracks": [], "curves": [
                 {"clip": "A01", "target": "DOOR", "channel": "opacity", "keys": keys}]}
             self.assertTrue(SceneRecords.problems(SceneRecords.VISIBILITY, bad), keys)
-        bad = {"version": 3, "tracks": [], "curves": [
+        bad = {"version": 4, "tracks": [], "curves": [
             {"clip": "A01", "target": "DOOR", "channel": "wobble", "keys": [[0.0, 1.0, "step"]]}]}
         self.assertTrue(SceneRecords.problems(SceneRecords.VISIBILITY, bad))
 

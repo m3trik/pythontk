@@ -8,8 +8,10 @@ box with nothing installed. What it records is the rule of the public
 surface:
 
 * top-level functions and classes whose names do not start with ``_``, the
-  classes' public methods, properties, static and class methods, and the
-  module's public ALL_CAPS constants;
+  classes' public methods, properties (a descriptor of the package's own bound
+  in the class body is one), static and class methods (``name =
+  staticmethod(Owner.name)`` is one), and the module's public ALL_CAPS
+  constants;
 * the members a public class inherits from a PRIVATE base declared beside it
   or imported from a sibling module of the same package, followed through
   further private bases (the capability-mixin shape the ecosystem builds its
@@ -377,11 +379,18 @@ class _SourceReader:
         node: ast.ClassDef,
         owner: str,
         constants: Optional[Dict[str, Optional[str]]] = None,
+        local_classes: Optional[Dict[str, ast.ClassDef]] = None,
     ) -> List[SymbolRecord]:
-        """The public methods declared directly in *node*'s body."""
+        """The public methods declared directly in *node*'s body, the functions
+        bound there by name, and the descriptors of *local_classes*, each a
+        property."""
         out: List[SymbolRecord] = []
         path = getattr(node, "ptk_path", "")
         for member in node.body:
+            if isinstance(member, (ast.Assign, ast.AnnAssign)):
+                out.extend(cls._descriptors(member, owner, local_classes or {}, path))
+                out.extend(cls._bound_functions(member, owner, path))
+                continue
             if not isinstance(member, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 continue
             if not cls._is_public(member.name) or cls._is_property_accessor(member):
@@ -400,6 +409,81 @@ class _SourceReader:
             )
             cls._stamp_source(record, member, path)
             out.append(cls._stamp_since(record, member.decorator_list, constants))
+        return out
+
+    @classmethod
+    def _descriptors(
+        cls,
+        node: Union[ast.Assign, ast.AnnAssign],
+        owner: str,
+        local_classes: Dict[str, ast.ClassDef],
+        path: Union[str, Path],
+    ) -> List[SymbolRecord]:
+        """The public names *node* binds to a new descriptor (``size = _Setting()``,
+        a class of *local_classes* with a ``__get__``)."""
+        made = node.value.func if isinstance(node.value, ast.Call) else None
+        kind = local_classes.get(made.id) if isinstance(made, ast.Name) else None
+        if kind is None or not any(
+            isinstance(n, ast.FunctionDef) and n.name == "__get__" for n in kind.body
+        ):
+            return []
+        return [
+            cls._stamp_source(
+                SymbolRecord(
+                    name=name,
+                    qualname=f"{owner}.{name}",
+                    kind="property",
+                    signature="(self)",
+                    summary=cls.summary(ast.get_docstring(kind), cls.SUMMARY_MAX),
+                    line=node.lineno,
+                ),
+                kind,
+                path,
+            )
+            for name in cls._bound_names(node)
+        ]
+
+    @classmethod
+    def _bound_names(cls, node: Union[ast.Assign, ast.AnnAssign]) -> List[str]:
+        """The public names the assignment *node* binds."""
+        targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+        return [
+            target.id
+            for target in targets
+            if isinstance(target, ast.Name) and cls._is_public(target.id)
+        ]
+
+    @classmethod
+    def _bound_functions(
+        cls,
+        node: Union[ast.Assign, ast.AnnAssign],
+        owner: str,
+        path: Union[str, Path],
+    ) -> List[SymbolRecord]:
+        """The public names *node* binds to a function written elsewhere (``name =
+        staticmethod(Owner.name)``), which the summary names: its signature is there."""
+        call = node.value
+        if not (
+            isinstance(call, ast.Call)
+            and isinstance(call.func, ast.Name)
+            and call.func.id in ("staticmethod", "classmethod")
+            and len(call.args) == 1
+        ):
+            return []
+        named = isinstance(call.args[0], (ast.Name, ast.Attribute))
+        same = f"The same as `{ast.unparse(call.args[0])}`." if named else ""
+        out = []
+        for name in cls._bound_names(node):
+            record = SymbolRecord(
+                name=name,
+                qualname=f"{owner}.{name}",
+                kind=call.func.id,
+                signature="(...)",
+                summary=same,
+                line=node.lineno,
+            )
+            record.doc, record.path = same, str(path)
+            out.append(record)
         return out
 
     @classmethod
@@ -427,7 +511,7 @@ class _SourceReader:
         visited = set() if _visited is None else _visited
         visited.add(node.name)
         out: List[SymbolRecord] = []
-        for rec in cls._own_members(node, owner, constants):
+        for rec in cls._own_members(node, owner, constants, local_classes):
             if rec.name not in seen:
                 seen.add(rec.name)
                 out.append(rec)

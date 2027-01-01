@@ -15,6 +15,7 @@ import tempfile
 import unittest
 import zipfile
 
+import pythontk as ptk
 from pythontk.file_utils.usd._usd import USD_EXTENSIONS, UsdFile, UsdMeshWriter, UsdzPackager
 
 try:
@@ -56,10 +57,7 @@ map_Pr quad_rough.png
 """
 
 # Minimal valid 1x1 PNG (89 bytes).
-PNG_BYTES = bytes.fromhex(
-    "89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c489"
-    "0000000d4944415478da63fccfc0f01f0005050202b8bcf3ed0000000049454e44ae426082"
-)
+PNG_BYTES = ptk.ImgUtils.encode_png(bytes((255, 255, 255, 255)), 1, 1)
 
 
 class UsdTestCase(unittest.TestCase):

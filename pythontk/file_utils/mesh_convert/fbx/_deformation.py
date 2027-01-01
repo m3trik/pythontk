@@ -15,7 +15,6 @@ from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Seque
 
 import numpy as np
 
-from pythontk.core_utils.engines.scene_export.scene_records import SceneRecords
 from pythontk.file_utils.mesh_convert.fbx_file import FbxFile
 from pythontk.file_utils.mesh_convert.fbx._codec import LOG_NAME, _Record, _TakeCurves
 from pythontk.math_utils.point_motion import PointMotion
@@ -116,7 +115,6 @@ class _Deformation:
             version, roots, footer_id, magic = self._fm._load(buf)
             hlen = self._fm._header_fmt(version >= 7500)[1]
             curves = _TakeCurves(self._fm, roots, hlen)
-            ids, paths = self._fm._stated._model_paths(roots)
             graph = self._fm._model_graph(
                 curves.sections[b"Objects"], curves.sections.get(b"Connections")
             ) if curves.writable else {"links": [], "kinds": {}}
@@ -127,12 +125,13 @@ class _Deformation:
                     geometry.setdefault(parent, child)
                 elif graph["kinds"].get(child) == b"Deformer":
                     deformed.setdefault(parent, set()).add(graph["classes"].get(child))
-            for target, sampled in meshes.items():
-                nodes, status = SceneRecords.TRANSPORT.join(target, paths)
-                held = {geometry[ids[n]] for n in nodes if ids[n] in geometry}
+            uids, objects = self._fm._record_ids(graph)
+            standing = objects.standing(target.strip("|").split("|") for target in meshes)
+            for (target, sampled), nodes in zip(meshes.items(), standing):
+                held = {geometry[uids[n]] for n in nodes if uids[n] in geometry}
                 if len(held) != 1:
                     report["still"][target] = (
-                        "the file holds no mesh of that name" if not held else f"its name is {status} in the file"
+                        "the file does not hold it" if not held else "the file holds several of its name"
                     )
                     continue
                 uid = held.pop()

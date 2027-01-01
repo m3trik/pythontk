@@ -6,7 +6,7 @@ The one shape of :attr:`pythontk.SceneRecords.SHADOWS`, in both containers:
 what both DCCs' ``ShadowRig.export_record`` publishes on the ``data_export``
 carrier (one ``ShadowRig.plane_record`` per plane), and what a GLB carries as
 it stands on its own ``data_export`` node (one layout, two containers). Each plane is
-joined to its nodes and images by NAME in either; a GLB's images ride as
+joined to its nodes by the ids they carry and to its images by name; a GLB's images ride as
 media (:attr:`pythontk.SceneRecords.GLB_MEDIA`).
 
 Version 3: every plane carries its horizon map (:class:`ShadowPlaneHorizon`),
@@ -18,7 +18,8 @@ extension (:class:`ShadowPlaneSilhouette`, read by the GLB's readers alone);
 a reader without it draws the horizon. Version 4: in the frame -- every
 length in meters, +Y up, no ``unit_scale`` -- the ground lift and the source
 ramp lengths in meters (:attr:`ShadowRecord.GROUND_LIFT`,
-:attr:`ShadowRecord.SOURCE_RAMP`).
+:attr:`ShadowRecord.SOURCE_RAMP`). Version 5: a node is found by the id it
+carries (``RecordIds``).
 
 They are typed :class:`~pythontk.SchemaSpec` declarations, so this one
 definition validates a payload (``ShadowRecord.validate(payload)``),
@@ -28,15 +29,21 @@ from -- a field renamed here fails their checks until they are regenerated.
 Every plane field is required unless it says otherwise: both rigs write each
 one, in meters. Change a field together with its producers (mayatk's and blendertk's
 ``ShadowRig.plane_record``, ``ShadowHorizon.record`` for the horizon block)
-and bump the record's declared version.
+and bump the record's declared version. The plane those producers read is
+declared here too: the stamps a rig leaves on it, saved data
+(:meth:`ShadowRecord.plane` reads them), beside the two images' in
+``ShadowAtlas.KINDS``.
 """
 
+import re
 from dataclasses import dataclass
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Set, Tuple
 
 from pythontk.core_utils.schema_spec import SchemaSpec
+from pythontk.file_utils.file_dependencies import FileDependencies
 
 from pythontk.geo_utils.shadow_projection import ShadowConformance, ShadowProjection
+from pythontk.img_utils.shadow_atlas import ShadowAtlas, StampReader
 
 _field = SchemaSpec.spec_field
 
@@ -176,20 +183,17 @@ class ShadowPlaneSilhouette(SchemaSpec):
 
 @dataclass
 class ShadowPlane(SchemaSpec):
-    """One shadow plane of the record: its nodes by name, its horizon map,
+    """One shadow plane of the record: its nodes, its horizon map,
     the placement's inputs (pythontk ``ShadowProjection.model``) and its
     fade's terms (``ShadowProjection.fade``)."""
 
     TYPED = True
 
     name: str = _field(
-        help=(
-            "The plane mesh node's name, namespace included: the join key to "
-            "the imported plane (where an import drops namespaces, the part "
-            "after the last ':' joins)."
-        ),
+        help="The plane mesh node's name, namespace included: a label.",
         required=True,
     )
+    name_id: str = _field(help="The id the plane carries in the file; absent: the file does not hold it.")
     source: str = _field(
         help=(
             "The name of the node the shadow is cast from, or an empty string "
@@ -198,6 +202,7 @@ class ShadowPlane(SchemaSpec):
         required=True,
         default="",
     )
+    source_id: str = _field(help="The id the source carries in the file; absent: the file does not hold it.")
     contact: str = _field(
         help=(
             "The name of the node the shadow is anchored to, at the footprint's "
@@ -206,6 +211,7 @@ class ShadowPlane(SchemaSpec):
         required=True,
         default="",
     )
+    contact_id: str = _field(help="The id the contact carries in the file; absent: the file does not hold it.")
     intensity: float = _field(
         help="The shadow's overall darkness, 0 to 1: the fade's ceiling.",
         required=True,
@@ -344,6 +350,50 @@ class ShadowRecord(SchemaSpec):
     #: The source's rise over the contact the fade ramps in over, in meters
     #: (one centimeter): what every rig writes as a plane's ``source_ramp``.
     SOURCE_RAMP = 0.01
+    #: The source a rig makes where none is named; its name is left out of
+    #: the rig's (:meth:`rig_base`).
+    SOURCE_NAME = "shadow_source"
+    # What a rig stamps on its plane, by name: saved data, never renamed.
+    #: Its type (:attr:`RIG_TYPES`), and whether a runtime places the plane.
+    TYPE = "shadowRigType"
+    FOLLOW = "followSource"
+    #: What it was built to: the model's constants, each a length but the
+    #: plane's own unit size.
+    MEASURED = (
+        "groundHeight",
+        "basePlaneSize",
+        "objectHeight",
+        "footprintRadius",
+        "sourceSize",
+    )
+    #: Links to what casts it, by place, for a host that holds their names under
+    #: the older ``shadowRigTargets``, which a released reader takes for names.
+    TARGET_LINKS = "shadowRigTargetLinks"
+    #: The canvas its silhouette covers (``ShadowProjection.fractions``).
+    CANVAS = ("canvasU0", "canvasU1", "canvasW0", "canvasW1")
+    #: What it was drawn from (``ShadowProjection.source_bearing``), of
+    #: (``layout_key``), and whether the targets' descendants cast.
+    BEARING = ("silhouetteBearingX", "silhouetteBearingY", "silhouetteBearingZ")
+    DISTANCE = "silhouetteDistance"
+    LAYOUT = "silhouetteLayout"
+    RECURSIVE = "silhouetteRecursive"
+    #: Its horizon map's layout; the footprint it covers in the contact's
+    #: frame and the height a 16-bit value of 65535 stands for, the map's own
+    #: scale, apart from the live ``maxStretch``; and what it was baked from
+    #: (``ShadowHorizon.bake_key``).
+    HORIZON_LAYOUT = ("horizonSize", "horizonSpans", "horizonLevels")
+    HORIZON_EXTENT = (
+        "horizonBoundsA0",
+        "horizonBoundsA1",
+        "horizonBoundsB0",
+        "horizonBoundsB1",
+        "horizonHeightScale",
+    )
+    HORIZON_KEY = "horizonHash"
+    #: What each image it reads held as it was drawn for it, by file name in lower
+    #: case (JSON, ``{name: digest}``): it goes where the plane goes, so a scene
+    #: whose records know nothing of an image can tell one that changed since.
+    IMAGE_HASHES = "imageHashes"
 
     version: int = _field(
         help=(
@@ -414,6 +464,199 @@ class ShadowRecord(SchemaSpec):
         )
 
     @staticmethod
+    def dials(height: float) -> Dict[str, Tuple[float, float, Optional[float]]]:
+        """The stamps a person tunes a shadow with, ``{name: (value, least,
+        most)}`` (*most* None: no cap), as made for a target *height* tall."""
+        return {
+            "shadowIntensity": (1.0, 0.0, 1.0),
+            "falloffPower": (ShadowProjection.DEFAULT_FALLOFF_POWER, 0.0, 5.0),
+            # The reach's cap, in target heights.
+            "maxStretch": (ShadowProjection.DEFAULT_MAX_STRETCH, 0.0, 20.0),
+            # The rise off the ground at which the shadow has faded out.
+            "fadeHeight": (max(2.0 * height, 0.001), 0.0, None),
+        }
+
+    @classmethod
+    def stamps(cls) -> Set[str]:
+        """Every stamp every rig leaves on its plane, by name: what a plane
+        detached from its rig sheds."""
+        tiles = ShadowAtlas.KINDS.values()
+        return {
+            *cls.dials(0.0),
+            *cls.MEASURED,
+            *cls.CANVAS,
+            *cls.BEARING,
+            *cls.HORIZON_LAYOUT,
+            *cls.HORIZON_EXTENT,
+            *(cls.TYPE, cls.FOLLOW, cls.DISTANCE, cls.LAYOUT, cls.RECURSIVE),
+            *(cls.HORIZON_KEY, cls.IMAGE_HASHES),
+            *(name for tile in tiles for name in (*tile.rect, *tile.pixels)),
+            *(name for tile in tiles for name in (tile.texture, tile.atlas)),
+        }
+
+    @classmethod
+    def rig_base(
+        cls, targets: Sequence[str], source: str, taken: Callable[[str], bool]
+    ) -> str:
+        """The name every node, material and image of a new rig starts with:
+        its target's, or ``combined`` for several; then the source's, unless it
+        is the default one, so two sources on one target build two planes; then
+        the first number that is free. A rig built on a base in use took the
+        older one's nodes and drew over its image.
+
+        Parameters:
+            targets: The targets' names.
+            source: The source's name, empty for the default.
+            taken: Whether the scene holds a node of a name.
+        """
+        base = targets[0] if len(targets) == 1 else "combined"
+        if source and source != cls.SOURCE_NAME:
+            base = f"{base}_{source}"
+        unique, number = base, 0
+        while taken(f"{unique}_shadow_grp"):
+            number += 1
+            unique = f"{base}{number}"
+        return unique
+
+    @staticmethod
+    def is_rig_group(name: str) -> bool:
+        """Whether *name* is that of a rig's group, or of a copy of one, which a
+        host numbers (``Box_shadow_grp``, ``Box_shadow_grp1``)."""
+        return bool(re.search(r"_shadow_grp[.\d]*$", name))
+
+    @classmethod
+    def rig_type(cls, read: StampReader) -> str:
+        """The rig type of the plane *read* reads, one of :attr:`RIG_TYPES`:
+        the first for a plane made before the stamp."""
+        value = read(cls.TYPE, "")
+        return value if value in cls.RIG_TYPES else cls.RIG_TYPES[0]
+
+    @classmethod
+    def plane(
+        cls,
+        read: StampReader,
+        *,
+        name: str,
+        source: str = "",
+        contact: str = "",
+        directional: bool = False,
+        texture: str = "",
+        unit_scale: float = 1.0,
+        horizon: Optional[Dict[str, Any]] = None,
+        paths: Optional[Mapping[str, List[str]]] = None,
+    ) -> Dict[str, Any]:
+        """One plane's entry of the record (:class:`ShadowPlane`), off the
+        stamps its rig left on it: the one builder every rig's
+        ``plane_record`` calls.
+
+        Parameters:
+            read: The host's read of a stamp of the plane.
+            name, source, contact: Its nodes' names, empty for none.
+            directional: Whether the source shines along one direction.
+            texture: The plane's own silhouette image, empty for none.
+            unit_scale: Meters per unit of the stamps' lengths.
+            horizon: Its horizon map's block (:meth:`horizon`), left out while
+                nothing is baked.
+            paths: What it states beside those names
+                (``SceneStoreBase.record_paths``).
+        """
+
+        def number(stamp: str, default: float, digits: int = 6) -> float:
+            return round(float(read(stamp, default)), digits)
+
+        def meters(stamp: str, default: float = 0.0) -> float:
+            # To the nanometer: a centimeter rig keeps its stamps' precision.
+            return round(float(read(stamp, default)) * unit_scale, 9)
+
+        dials = cls.dials(float(read("objectHeight", 0.0)))
+        out = {
+            "name": name,
+            "intensity": number("shadowIntensity", dials["shadowIntensity"][0], 4),
+            "source": source,
+            "source_type": "directional" if directional else "point",
+            # A positional source's size is a length; a directional one's, its angle.
+            "source_size": 0.0 if directional else meters("sourceSize"),
+            "source_angle": number("sourceSize", 0.0) if directional else 0.0,
+            "follow_source": bool(read(cls.FOLLOW, True)),
+            "contact": contact,
+            "ground": meters("groundHeight"),
+            "radius": meters("footprintRadius"),
+            "height": meters("objectHeight"),
+            "max_stretch": number("maxStretch", dials["maxStretch"][0]),
+            "falloff_power": number("falloffPower", dials["falloffPower"][0]),
+            "fade_height": meters("fadeHeight", dials["fadeHeight"][0]),
+            "source_ramp": cls.SOURCE_RAMP,
+            "canvas": [number(*edge) for edge in zip(cls.CANVAS, ShadowConformance.CANVAS)],
+        }
+        out.update(paths or {})
+        if horizon:
+            out["horizon"] = horizon
+        tile = ShadowAtlas.KINDS["projected"]
+        silhouette = cls.silhouette(
+            texture,
+            cls.rig_type(read) == "projected",
+            atlas=tile.atlas_of(read),
+            atlas_rect=tile.rect_of(read),
+        )
+        if silhouette:
+            out["silhouette"] = silhouette
+        return out
+
+    @classmethod
+    def horizon(
+        cls, read: StampReader, unit_scale: float, frame: Sequence[Sequence[float]]
+    ) -> Dict[str, Any]:
+        """A plane's ``horizon`` (:class:`ShadowPlaneHorizon`) off the stamps
+        of its bake (:meth:`horizon_stamps`); ``{}`` for one not baked yet.
+
+        Parameters:
+            read: The host's read of a stamp of the plane.
+            unit_scale: Meters per unit the map was baked in.
+            frame: The contact's two horizontal axes, in the exporter's axes.
+        """
+        from pythontk.geo_utils.shadow_horizon import ShadowHorizon
+
+        tile = ShadowAtlas.KINDS["horizon"]
+        texture = read(tile.texture, "")
+        if not texture:
+            return {}
+        size, spans, _levels = (int(read(name, 0) or 0) for name in cls.HORIZON_LAYOUT)
+        *bounds, height = (
+            float(read(name, 0.0) or 0.0) * unit_scale for name in cls.HORIZON_EXTENT
+        )
+        return ShadowHorizon.record(
+            texture=tile.atlas_of(read) or texture,
+            size=size,
+            spans=spans,
+            bounds=bounds,
+            height_scale=height,
+            frame_a=frame[0],
+            frame_b=frame[1],
+            rect=tile.rect_of(read),
+        )
+
+    @classmethod
+    def horizon_stamps(
+        cls, read: StampReader, texture: str, baked: Any, key: str
+    ) -> Dict[str, Any]:
+        """The stamps, by name, of a plane whose horizon map *baked* (a
+        ``HeightFieldMap``) was written to *texture* under *key*
+        (``ShadowHorizon.bake_key``). A plane with no rect yet (*read*) takes
+        the whole image; a packed one keeps its own."""
+        tile = ShadowAtlas.KINDS["horizon"]
+        extent = (*baked.bounds, baked.height_scale)
+        layout = (baked.size, baked.spans, baked.levels)
+        out = {
+            tile.texture: FileDependencies.file_name(texture),
+            **{name: int(value) for name, value in zip(cls.HORIZON_LAYOUT, layout)},
+            **{name: float(value) for name, value in zip(cls.HORIZON_EXTENT, extent)},
+            cls.HORIZON_KEY: str(key),
+        }
+        if read(tile.rect[0]) is None:
+            out.update(zip(tile.rect, ShadowAtlas.WHOLE))
+        return out
+
+    @staticmethod
     def silhouette(
         texture: str,
         draw: bool,
@@ -435,7 +678,7 @@ class ShadowRecord(SchemaSpec):
         Returns:
             The block, or ``{}`` for a plane with no silhouette image.
         """
-        name = str(texture or "").replace("\\", "/").rsplit("/", 1)[-1]
+        name = FileDependencies.file_name(texture)
         if not name:
             return {}
         out: Dict[str, Any] = {"texture": name, "draw": bool(draw)}

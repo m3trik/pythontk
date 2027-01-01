@@ -14,6 +14,8 @@ A port's test asks for it by name::
 
 The same shape for every model, so one runner per runtime serves them all,
 and a model gaining a port lands as one entry in :attr:`Conformance.PROVIDERS`.
+What each host writes for itself is held the same way, to a trace that is
+itself the reference (``"export_bracket"``).
 """
 
 import importlib
@@ -41,10 +43,10 @@ class Conformance:
             "pythontk.geo_utils.shadow_horizon",
             "ShadowHorizonConformance",
         ),
-        # _Media.resolve_entries: a record's names resolved to the file's nodes.
-        "record_names": (
-            "pythontk.file_utils.mesh_convert._media_conformance",
-            "RecordNamesConformance",
+        # RecordIds.find: the objects a record's id is.
+        "record_ids": (
+            "pythontk.core_utils.engines.scene_export._record_ids_conformance",
+            "RecordIdsConformance",
         ),
         # SpotPlacement's stand, view and point over boxes: a first pose's rules.
         "spot_placement": (
@@ -55,6 +57,11 @@ class Conformance:
         "name_fold": (
             "pythontk.core_utils.engines.scene_export._name_fold_conformance",
             "NameFoldConformance",
+        ),
+        # A host's export bracket: the order of its steps, one trace for every host.
+        "export_bracket": (
+            "pythontk.core_utils.engines.scene_export._bracket_conformance",
+            "ExportBracketConformance",
         ),
     }
 

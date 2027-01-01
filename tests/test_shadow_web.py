@@ -24,6 +24,7 @@ test module is not a library, and these need geometry that one does not.
 
 import base64
 import io
+import copy
 import json
 import math
 import os
@@ -39,7 +40,8 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import pythontk as ptk  # noqa: E402
 from pythontk import ImgUtils, MeshConvert, PreviewServer  # noqa: E402
-from conftest import browser_runtime_available, serve_cdn_from_cache  # noqa: E402
+from conftest import browser_runtime_available, by_name, live_browser, point_gltf, serve_cdn_from_cache  # noqa: E402
+from pythontk.file_utils.mesh_convert.glb.edit import _SamplerBatch  # noqa: E402
 
 try:
     import numpy as np
@@ -318,7 +320,7 @@ def _write_glb(
     if animations:
         gltf["animations"] = animations
         gltf["extensionsUsed"] = ["KHR_animation_pointer"]
-    json_bytes = json.dumps(gltf).encode("utf-8")
+    json_bytes = json.dumps(point_gltf(copy.deepcopy(gltf))).encode("utf-8")
     json_bytes += b" " * ((4 - len(json_bytes) % 4) % 4)
     total = 12 + 8 + len(json_bytes) + 8 + len(blob)
     with open(path, "wb") as fh:
@@ -622,8 +624,8 @@ class TestApplyGlbShadows(unittest.TestCase):
         carried = MeshConvert.apply_glb_shadows(path, search_dirs=[self.maps])
 
         gltf = self._read(path)
-        self.assertEqual(carried, payload)
-        self.assertEqual(gltf["extras"][ptk.SceneRecords.SHADOWS.key], payload)
+        self.assertEqual(ptk.SceneRecords.SHADOWS.without_ids(carried), payload)
+        self.assertEqual(gltf["extras"][ptk.SceneRecords.SHADOWS.key], carried)
         res = ptk.ShadowRecord.validate(carried)
         self.assertEqual((res.errors, res.warnings), ([], []))
         views = _media_views(gltf)
@@ -647,6 +649,38 @@ class TestApplyGlbShadows(unittest.TestCase):
         for key in ("images", "textures", "samplers", "materials"):
             self.assertEqual(gltf[key], before[key], key)
         self.assertNotIn("texture_index", json.dumps(gltf["extras"]))
+
+    def test_a_map_kept_for_the_write_rides_before_one_of_its_name_in_a_folder(self):
+        """And after the source's own. Added: 2026-12-26"""
+        keep = ptk.MaterialFamilies
+        self.addCleanup(keep.drop_kept, ptk.SceneRecords.SHADOWS.key)
+        kept = _silhouette_png(4)
+
+        def write(path):
+            with open(path, "wb") as fh:
+                fh.write(kept)
+
+        keep.keep_file(ptk.SceneRecords.SHADOWS.key, "Box_horizon.png", kept, write)
+        for own, data in ([], kept), ([self.maps], self.horizon_png):
+            path = self._glb(self._two_planes())
+            MeshConvert.apply_glb_shadows(path, search_dirs=[self.maps], own_dirs=own)
+            index, _extras = _media_views(self._read(path))["Box_horizon.png"]
+            self.assertEqual(self._payload_of(path, index), data)
+
+    def test_two_materials_images_of_one_name_leave_it_to_the_file_the_write_names(self):
+        """Bug: the first of them rode, which may be the other plane's.
+        Fixed: 2026-12-26"""
+        keep, shadows = ptk.MaterialFamilies, ptk.SceneRecords.SHADOWS.key
+        self.addCleanup(keep.drop_kept, shadows)
+        file = os.path.join(self.maps, "shadow_atlas_projected.png")
+        keep.ship_file(shadows, "shadow_atlas_projected.png", file)
+        other = _silhouette_png(12)
+        for pixels, rides in ((self.atlas_png, self.atlas_png), (_silhouette_png(4), self.atlas_png), (other, other)):
+            images = [{"name": "shadow_atlas_projected", "uri": _data_uri(each)} for each in (other, pixels)]
+            path = self._glb(self._two_planes(), images=images)
+            MeshConvert.apply_glb_shadows(path)
+            index, _extras = _media_views(self._read(path))["shadow_atlas_projected.png"]
+            self.assertEqual(self._payload_of(path, index), rides)
 
     def test_rerunning_adds_nothing(self):
         path = self._glb(self._two_planes())
@@ -736,29 +770,41 @@ class TestApplyGlbShadows(unittest.TestCase):
         path = self._glb(None, nodes=nodes)
         with self.assertLogs(MESH_CONVERT_LOGGER, level="INFO") as log:
             carried = MeshConvert.apply_glb_shadows(path, search_dirs=[self.maps])
-        self.assertEqual(carried, payload)
+        self.assertEqual(ptk.SceneRecords.SHADOWS.without_ids(carried), payload)
         views = _media_views(self._read(path))
         self.assertNotIn("Elsewhere_horizon.png", views)
         self.assertNotIn("Box_horizon_plane.png", views)
         self.assertIn("Box_horizon.png", views)
-        self.assertTrue(any("1 plane(s) not in this export" in m for m in log.output))
+        unmet = ptk.SceneRecords.unmet(ptk.SceneRecords.SHADOWS, ["Box_horizon_plane"])
+        self.assertTrue(any(unmet in m for m in log.output), log.output)
 
-    def test_a_plane_nothing_tells_apart_ships_no_bytes_and_is_said(self):
-        """Planes resolve by the rule the lightmaps record does (the exact
-        name, else the one after the last ':', a tie never guessed): a bare
-        name two namespaced planes share is ambiguous -- warned, its files
-        unshipped, never put on the wrong plane. Added: 2026-11-07"""
+    def test_a_plane_no_node_carries_the_id_of_ships_no_bytes_and_is_said(self):
+        """A plane is the node that carries its id: one of its name alone is
+        none -- warned, its files unshipped, never put on the wrong plane."""
         nodes = [
             {"name": "A:Box_shadow", "mesh": 0},
             {"name": "B:Box_shadow", "mesh": 0},
             {"name": "shadow_source"},
             {"name": "Box_contact_loc"},
-            _data_export_node(_payload([_record("Box_shadow", horizon=self.HORIZON)])),
+            _data_export_node(_payload([_record("Box_shadow", name_id="gone", horizon=self.HORIZON)])),
         ]
         path = self._glb(None, nodes=nodes, materials=[_plane_material("m")])
         with self.assertLogs(MESH_CONVERT_LOGGER, level="WARNING") as log:
             MeshConvert.apply_glb_shadows(path, search_dirs=[self.maps])
-        self.assertTrue(any("ambiguous" in line for line in log.output), log.output)
+        unmet = ptk.SceneRecords.unmet(ptk.SceneRecords.SHADOWS, ["Box_shadow"])
+        self.assertTrue(any(unmet in line for line in log.output), log.output)
+        self.assertEqual(_media_views(self._read(path)), {})
+
+    def test_a_plane_whose_mesh_a_converter_dropped_ships_no_bytes_and_is_not_said_to_be_missing(self):
+        nodes = [
+            {"name": "Box_shadow"},
+            {"name": "shadow_source"},
+            {"name": "Box_contact_loc"},
+            _data_export_node(_payload([_record("Box_shadow", horizon=self.HORIZON)])),
+        ]
+        path = self._glb(None, nodes=nodes)
+        with self.assertNoLogs(MESH_CONVERT_LOGGER, level="WARNING"):
+            MeshConvert.apply_glb_shadows(path, search_dirs=[self.maps])
         self.assertEqual(_media_views(self._read(path)), {})
 
     def test_a_map_the_fbx_embedded_for_a_material_rides_from_the_files_image(self):
@@ -808,6 +854,23 @@ class TestApplyGlbShadows(unittest.TestCase):
         self.assertEqual(
             self._payload_of(path, views["Box_horizon.png"][0]), self.horizon_png
         )
+
+    def test_an_image_encoded_another_way_is_not_the_files_own_copy(self):
+        """A writer that made a WebP of the plane's picture named it by the file:
+        those bytes rode as the PNG the record names."""
+        path = self._glb(
+            self._two_planes(),
+            images=[
+                {
+                    "name": "shadow_atlas_projected",
+                    "mimeType": "image/webp",
+                    "uri": "data:image/webp;base64," + base64.b64encode(b"RIFF....WEBP").decode(),
+                }
+            ],
+        )
+        MeshConvert.apply_glb_shadows(path, search_dirs=[self.maps])
+        views = _media_views(self._read(path))
+        self.assertEqual(self._payload_of(path, views["shadow_atlas_projected.png"][0]), self.atlas_png)
 
     def test_a_carried_record_its_shape_refuses_is_refused_and_said(self):
         """The record in the root extras is held to the current shape as the
@@ -963,7 +1026,7 @@ class TestApplyGlbShadows(unittest.TestCase):
         ):
             out = MeshConvert.fbx_to_glb(src, timeout=60, lightmaps=False)
         gltf = self._read(out)
-        self.assertEqual(gltf["extras"][ptk.SceneRecords.SHADOWS.key], self._two_planes())
+        self.assertEqual(by_name(gltf["extras"])[ptk.SceneRecords.SHADOWS.key], self._two_planes())
         self.assertIn("Box_horizon.png", _media_views(gltf))
 
     def test_a_conversion_says_a_refused_record_once(self):
@@ -1362,6 +1425,63 @@ HORIZON_COLOR_JS = """
       }
 """
 
+#: What each plane draws at each of __POINTS__, ``[clip, seconds]`` poses in turn: the alpha of the
+#: texel over the middle of its quad, where the first pose draws it, seen alone from straight
+#: above (``report.drawn``, one ``{plane: alpha}`` a pose), and the plane's own fade then
+#: (``report.own``).
+POSED_ALPHA_JS = """
+      {
+        const renderer = viewer.renderer;
+        const scene = viewer.scene;
+        const target = new THREE.WebGLRenderTarget(4, 4);
+        const camera = new THREE.OrthographicCamera(-0.02, 0.02, 0.02, -0.02, 0.001, 50);
+        camera.layers.set(7);
+        for (const plane of session.planes) (plane.batch ? plane.batch.mesh : plane.mesh).layers.enable(7);
+        report.drawn = [];
+        report.own = [];
+        const spots = {};
+        viewer.setPlaying(false);
+        for (const [clip, seconds] of __POINTS__) {
+          if (!viewer.playClip(clip)) throw new Error(`no clip ${clip}`);
+          viewer.poseAt(seconds);
+          await nextFrames(2);
+          const background = scene.background;
+          const clear = new THREE.Color();
+          renderer.getClearColor(clear);
+          const clearAlpha = renderer.getClearAlpha();
+          const drawn = {};
+          const own = {};
+          for (const plane of session.planes) {
+            const placed = new THREE.Matrix4().copy(plane.node.matrixWorld);
+            if (plane.batch) {
+              plane.batch.mesh.getMatrixAt(plane.instance, placed);
+              placed.premultiply(plane.batch.mesh.matrixWorld);
+            }
+            const at = (spots[plane.name] ??= new THREE.Vector3().setFromMatrixPosition(placed));
+            camera.position.set(at.x, at.y + 0.2, at.z);
+            camera.up.set(0, 0, -1);
+            camera.lookAt(at.x, at.y - 1, at.z);
+            camera.updateMatrixWorld();
+            scene.background = null;
+            renderer.setRenderTarget(target);
+            renderer.setClearColor(0x000000, 0);
+            renderer.clear();
+            renderer.render(scene, camera);
+            const pixel = new Uint8Array(4);
+            renderer.readRenderTargetPixels(target, 2, 2, 1, 1, pixel);
+            drawn[plane.name] = pixel[3] / 255;
+            own[plane.name] = plane.opacity;
+          }
+          renderer.setRenderTarget(null);
+          renderer.setClearColor(clear, clearAlpha);
+          scene.background = background;
+          report.drawn.push(drawn);
+          report.own.push(own);
+        }
+        target.dispose();
+      }
+"""
+
 
 @unittest.skipUnless(
     _runtime_available(), "needs playwright + an installed Edge/Chrome channel"
@@ -1450,6 +1570,57 @@ class TestShadowRigLive(unittest.TestCase):
             source_ramp=source_ramp,
         )
 
+    def _faded(self, glb, clips, channel="opacity", scaled=()):
+        """*glb* with *clips*, ``{clip: {node: [(seconds, opacity), ...]}}``, as an export writes
+        a scene's fades into it: the ``render_effects`` record beside the shadows' one, then the
+        two passes that play it. A clip with no fade still plays: a spare quad's material, which
+        no record names, animates in every one. *channel* ``"visibility"`` writes them as what
+        shows (1) and hides (0) a node. Every clip also scales the nodes *scaled*, as a baked
+        rig's does."""
+        fade = channel == "opacity"
+        curves = [
+            {
+                "clip": clip,
+                "target": node,
+                "channel": channel,
+                "keys": [[t, v, "linear" if fade else "step"] for t, v in keys],
+            }
+            for clip, fades in clips.items()
+            for node, keys in fades.items()
+        ]
+        with MeshConvert.open_glb(glb) as session:
+            gltf = session.gltf
+            (carrier,) = [n for n in gltf["nodes"] if n.get("name") == "data_export"]
+            spec = ptk.SceneRecords.VISIBILITY
+            carrier["extras"]["fromFBX"]["userProperties"][spec.key] = {
+                "type": "eFbxString",
+                "value": json.dumps({"version": spec.version, "curves": curves, "tracks": []}),
+            }
+            spare = len(gltf["materials"])
+            gltf["materials"].append(_bare_material("Spare_MAT"))
+            quad = dict(gltf["meshes"][0]["primitives"][0], material=spare)
+            gltf["meshes"].append({"primitives": [quad]})
+            gltf["nodes"].append({"name": "Spare", "mesh": len(gltf["meshes"]) - 1, "translation": [0, 0, 5]})
+            gltf["scenes"][0]["nodes"].append(len(gltf["nodes"]) - 1)
+            gltf["animations"] = [dict(_pointer_animation(spare), name=clip) for clip in clips]
+            gltf["extensionsUsed"] = ["KHR_animation_pointer"]
+            if scaled:
+                batch, stamps = _SamplerBatch(), [i / 10.0 for i in range(21)]
+                slots = batch.slot(stamps), batch.slot([v for t in stamps for v in (1 + t / 4, 1, 1 + t / 4)])
+                batch.commit(session)
+                indices = [i for i, node in enumerate(gltf["nodes"]) if node.get("name") in scaled]
+                for clip in gltf["animations"]:
+                    sampler = batch.sampler(clip, *slots, "VEC3")
+                    clip["channels"] = [
+                        *clip["channels"],
+                        *({"sampler": sampler, "target": {"node": i, "path": "scale"}} for i in indices),
+                    ]
+            point_gltf(gltf)
+            session.dirty = True
+        MeshConvert.apply_glb_visibility(glb)
+        self.assertEqual(MeshConvert.apply_glb_fades(glb) is not None, fade, "the fixture must write its fades")
+        return glb
+
     def _following_glb(self, source_node=None, source_ramp=1.0):
         record = _record(
             "Box_shadow",
@@ -1478,7 +1649,6 @@ class TestShadowRigLive(unittest.TestCase):
         """The page's snapshot of *glb* (PROBE_JS). *around* is
         ``(before, after)``: two scripts' sources registered on either side of
         the shim -- each sees the shim's ``load`` from its side."""
-        from playwright.sync_api import sync_playwright
 
         probe = self.temp.path(extension=".js")
         source = PROBE_JS.replace("__ACTION__", action).replace(
@@ -1506,12 +1676,7 @@ class TestShadowRigLive(unittest.TestCase):
         server.add_script("probe", probe)
         console = []
         try:
-            with sync_playwright() as p:
-                browser = p.chromium.launch(
-                    channel="msedge",
-                    headless=True,
-                    args=["--enable-unsafe-swiftshader"],
-                )
+            with live_browser() as browser:
                 page = browser.new_page()
                 serve_cdn_from_cache(page)
                 page.on(
@@ -1532,7 +1697,6 @@ class TestShadowRigLive(unittest.TestCase):
                 )
                 found = page.evaluate("() => window.__probe")
                 page_timing = page.evaluate("() => window.__timing || null")
-                browser.close()
         finally:
             server.stop()
         found["console"] = console
@@ -1843,6 +2007,154 @@ class TestShadowRigLive(unittest.TestCase):
         self.assertIn("source nowhere", said[0])
         self.assertIn("draws at its intensity", said[0])
 
+    def test_a_fade_of_the_scenes_dims_the_plane_it_is_on(self):
+        """A fade the scene gives a plane (its ``opacity`` in ``render_effects``) multiplies the
+        plane's own: half faded draws half as dark, moving or held, a plane drawn alone or in the
+        atlas's one mesh. It reaches no other plane of the same material, ends with the clip that
+        states it, and the material's own alpha stays out of it. REGRESSION (2026-12-26): the
+        page wrote it on a value no shader of the plane reads, and over it every frame."""
+        names = ("Moving_shadow", "Held_shadow", "Plain_shadow")
+        rect = [0.5, 0.5, 0.0, 0.0]
+        atlas = {"texture": "shadow_atlas_projected.png", "rect": rect}
+        maps = self._maps(
+            {"shadow_atlas_projected.png": _silhouette_png(16), **{f"{n}.png": _silhouette_png(8) for n in names}}
+        )
+        fades = {"Moving_shadow": [(0.0, 1.0), (2.0, 0.0)], "Held_shadow": [(0.0, 0.5), (2.0, 0.5)]}
+        #: The scene's fade of each plane, pose by pose.
+        poses = {
+            ("SHOT", 1.0): (0.5, 0.5, 1.0),
+            ("SHOT", 0.0): (1.0, 0.5, 1.0),
+            ("OTHER", 1.0): (1.0, 1.0, 1.0),
+            ("SHOT", 1.5): (0.25, 0.5, 1.0),
+        }
+        # Which clip opens the file decides which of a plane's two materials the page's player
+        # writes a fade on: the file's, or the one the script draws the plane with.
+        for batched in (False, True):
+            for clips in ({"SHOT": fades, "OTHER": {}}, {"OTHER": {}, "SHOT": fades}):
+                with self.subTest(batched=batched, opens_on=next(iter(clips))):
+                    records = [_record(n, follow_source=False, atlas=atlas if batched else None) for n in names]
+                    glb = self._glb(
+                        None,
+                        # One quad, one material: what the export's fade pass takes apart.
+                        nodes=[{"name": n, "mesh": 0, "translation": [3.0 * i, 0, 0]} for i, n in enumerate(names)]
+                        + [
+                            {"name": "shadow_source", "translation": self.SOURCE},
+                            {"name": "Box_contact_loc", "translation": self.CONTACT},
+                            _data_export_node(_payload(records)),
+                        ],
+                        materials=[
+                            {"name": "Shadow_MAT", "pbrMetallicRoughness": {"baseColorFactor": [1.0, 1.0, 1.0, 0.45]}}
+                        ],
+                        uv_rects=[ImgUtils.flip_rect_v(rect)] if batched else None,
+                        search_dirs=[maps],
+                    )
+                    found = self._load(self._faded(glb, clips), action=POSED_ALPHA_JS, points=[list(p) for p in poses])
+                    self.assertEqual({p["instanced"] for p in found["before"]}, {batched}, found["before"])
+                    own = self._fade()
+                    self.assertGreater(own, 0.2, "the fixture must draw a shadow")
+                    for pose, fade, drawn, model in zip(poses, poses.values(), found["drawn"], found["own"]):
+                        for name, share in zip(names, fade):
+                            self.assertAlmostEqual(model[name], own, places=6, msg=(pose, name))
+                            self.assertAlmostEqual(drawn[name], own * share, delta=0.006, msg=(pose, name, drawn))
+
+    def test_a_plane_the_scene_hides_draws_nothing_until_it_is_shown(self):
+        """The plane or the group it stands in, by the stepped scale a file hides a node with,
+        whether it follows its source and whether one mesh draws it with others, or by the scale
+        a clip plays on it already. Bug: the page placed a following plane over that scale, so its
+        shadow never went, and a node a clip scales was hidden by nothing. Fixed: 2026-12-26"""
+        names = ("Box_shadow", "Crate_shadow")
+        rect = [0.5, 0.5, 0.0, 0.0]
+        atlas = {"texture": "shadow_atlas_projected.png", "rect": rect}
+        maps = self._maps(
+            {"shadow_atlas_projected.png": _silhouette_png(16), **{f"{n}.png": _silhouette_png(8) for n in names}}
+        )
+        poses = [("SHOT", 0.5), ("SHOT", 1.5), ("SHOT", 0.5), ("SHOT", 1.5), ("OTHER", 1.5)]
+        for follows, batched, scaled in (
+            (True, False, False),
+            (True, True, False),
+            (False, True, False),
+            (True, False, True),
+        ):
+            for hidden in ("Box_shadow", "Box_shadow_rig"):
+                with self.subTest(follows=follows, batched=batched, hidden=hidden, scaled=scaled):
+                    # Each with a light and a contact of its own, too far for one to cover the other.
+                    records = [
+                        _record(
+                            n,
+                            source=f"{n}_light",
+                            contact=f"{n}_contact",
+                            follow_source=follows,
+                            atlas=atlas if batched else None,
+                        )
+                        for n in names
+                    ]
+                    stood = [("", [0, 0, 0]), ("_light", self.SOURCE), ("_contact", self.CONTACT)]
+                    glb = self._glb(
+                        None,
+                        nodes=[
+                            {"name": n + part, "translation": [x + 20.0 * i, y, z], **({} if part else {"mesh": 0})}
+                            for part, (x, y, z) in stood
+                            for i, n in enumerate(names)
+                        ]
+                        + [_data_export_node(_payload(records))],
+                        materials=[_bare_material("Shadow_MAT")],
+                        uv_rects=[ImgUtils.flip_rect_v(rect)] if batched else None,
+                        search_dirs=[maps],
+                    )
+                    with MeshConvert.open_glb(glb) as session:
+                        nodes, roots = session.gltf["nodes"], session.gltf["scenes"][0]["nodes"]
+                        roots.remove(0)
+                        roots.append(len(nodes))
+                        nodes.append({"name": "Box_shadow_rig", "children": [0]})
+                        session.dirty = True
+                    gate = {hidden: [(0.0, 1), (1.0, 0), (2.0, 0)]}
+                    glb = self._faded(
+                        glb, {"SHOT": gate, "OTHER": {}}, channel="visibility", scaled=[hidden] if scaled else ()
+                    )
+                    found = self._load(glb, action=POSED_ALPHA_JS, points=[list(p) for p in poses])
+                    self.assertEqual({p["instanced"] for p in found["before"]}, {batched}, found["before"])
+                    drawn = found["drawn"]
+                    whole = drawn[0]["Box_shadow"]
+                    self.assertGreater(whole, 0.1, "the fixture must draw a shadow")
+                    for pose, share, planes in zip(poses, (1, 0, 1, 0, 1), drawn):
+                        self.assertAlmostEqual(planes["Box_shadow"], whole * share, delta=0.006, msg=(pose, planes))
+                        other = drawn[0]["Crate_shadow"]
+                        self.assertAlmostEqual(planes["Crate_shadow"], other, delta=0.006, msg=(pose, planes))
+
+    def test_a_fade_of_the_scenes_dims_a_marched_shadow_and_marches_nothing(self):
+        """The fade of a horizon plane, whether it draws its cache or marches each pixel; a fade
+        is no motion, so the cache is not marched again for one. Added: 2026-12-26"""
+        azimuth, _, _, _ = _pole_geometry_frame()
+        source = [2.0 * math.cos(azimuth), 3.0, 2.0 * math.sin(azimuth)]
+        hmap, glb = self._pole_fixture({"name": "shadow_source", "translation": source}, source_size=POLE_SOURCE_SIZE)
+
+        def evaluate(pts):
+            return hmap.alpha([[x, 0.0, z] for x, z in pts], light=source, source_size=POLE_SOURCE_SIZE)
+
+        fade = {"Box_horizon_plane": [(0.0, 1.0), (2.0, 0.0)]}
+        action = f"""
+      const states = [];
+      viewer.setPlaying(false);
+      for (const cache of [true, false]) {{
+        session.cache = cache;
+        for (const seconds of [0, 1]) {{
+          viewer.poseAt(seconds);
+          await nextFrames(4);
+          {_HORIZON_READBACK_JS}
+          states.push({{ samples: report.samples, bakes: session.cacheStats.bakes }});
+        }}
+      }}
+      report.states = states;
+"""
+        found = self._load(
+            self._faded(glb, {"SHOT": fade}), action=action, points=self._scatter_points(evaluate)
+        )
+        for drawn, (full, half) in (("cached", found["states"][:2]), ("marched", found["states"][2:])):
+            self.assertGreater(max(full["samples"]), 0.9, f"{drawn}: the post must shadow its foot")
+            for at_full, at_half in zip(full["samples"], half["samples"]):
+                self.assertAlmostEqual(at_half, 0.5 * at_full, delta=0.006, msg=drawn)
+            self.assertEqual(half["bakes"], full["bakes"], f"{drawn}: a fade marched the cache again")
+
     def test_the_fade_ramps_over_the_planes_source_ramp(self):
         """The source-height term ramps in over the plane's ``source_ramp``,
         meters (version 4): the ramp its producer previews -- one centimeter
@@ -2106,29 +2418,30 @@ class TestShadowRigLive(unittest.TestCase):
         self.assertIn("held by several bufferViews", console)
         self.assertIn("Tied_shadow.png", console)
 
-    def test_planes_sources_and_contacts_resolve_by_the_record_rule(self):
-        """Names resolve as the lightmaps record's do (resolve.js): exact,
-        else the name after the last ':' where one node carries it, a tie
-        never guessed. A source that is no mesh resolves over every node; a
-        bare plane name two namespaced planes share is left as the file has
-        it; a source two nodes share leaves its plane still, at its
-        intensity. Added: 2026-11-07"""
+    def test_planes_sources_and_contacts_are_the_nodes_that_carry_their_ids(self):
+        """Whatever each is called: a plane every node that carries its id, its
+        source and contact the nearest to it (extras.js nodesOf). A plane no
+        node carries the id of is left as the file has it and said; a source
+        two nodes as near carry leaves its plane still, at its intensity.
+        Added: 2026-12-29"""
+        def held(id):
+            return {"extras": {ptk.SceneRecords.OBJECT_ID: id}}
+
         records = [
-            _record("A:Box_shadow", source="shadow_source", contact="Box_contact_loc"),
-            _record("Crate_shadow", source="twin", intensity=0.8),
-            _record("Shared_shadow"),
+            _record("Box_shadow", name_id="aa.1", source_id="aa.2", contact_id="aa.3"),
+            _record("Crate_shadow", name_id="aa.4", source_id="aa.5", contact_id="aa.3", intensity=0.8),
+            _record("Shared_shadow", name_id="aa.6"),
         ]
         glb = self._glb(
             None,
             nodes=[
-                {"name": "A:Box_shadow", "mesh": 0},
-                {"name": "Crate_shadow", "mesh": 1},
-                {"name": "X:Shared_shadow", "mesh": 2},
-                {"name": "Y:Shared_shadow", "mesh": 2},
-                {"name": "NS:shadow_source", "translation": self.SOURCE},
-                {"name": "NS:Box_contact_loc", "translation": self.CONTACT},
-                {"name": "P:twin", "translation": self.SOURCE},
-                {"name": "Q:twin", "translation": self.SOURCE},
+                {"name": "A:Box_shadow", "mesh": 0, **held("aa.1")},
+                {"name": "Crate_shadow", "mesh": 1, **held("aa.4")},
+                {"name": "Shared_shadow", "mesh": 2},
+                {"name": "a lamp", "translation": self.SOURCE, **held("aa.2")},
+                {"name": "a foot", "translation": self.CONTACT, **held("aa.3")},
+                {"name": "P:twin", "translation": self.SOURCE, **held("aa.5")},
+                {"name": "Q:twin", "translation": self.SOURCE, **held("aa.5")},
                 _data_export_node(_payload(records)),
             ],
             materials=[_plane_material(f"m{i}") for i in range(3)],
@@ -2143,10 +2456,8 @@ class TestShadowRigLive(unittest.TestCase):
         self.assertFalse(crate["sourceBound"], crate)
         self.assertFalse(crate["follow"], crate)
         self.assertAlmostEqual(crate["uOpacity"], 0.8, places=6)
-        self.assertTrue(
-            any("ambiguous" in line and "twin" in line for line in found["console"]),
-            found["console"],
-        )
+        unmet = ptk.SceneRecords.unmet(ptk.SceneRecords.SHADOWS, ["Shared_shadow"])
+        self.assertTrue(any(unmet in line for line in found["console"]), found["console"])
 
     def test_the_real_export_shape_batches_three_planes_onto_one_atlas(self):
         """The production case, reproduced from the measured export: three
@@ -2877,7 +3188,6 @@ class TestShadowModelConformance(unittest.TestCase):
     the same document."""
 
     def test_the_js_model_matches_every_conformance_case(self):
-        from playwright.sync_api import sync_playwright
 
         doc = ptk.Conformance.cases("shadow_projection", seed=2, per_kind=8)
         temp = ptk.TempArtifacts("shadow_conformance", policy="scoped")
@@ -2890,18 +3200,12 @@ class TestShadowModelConformance(unittest.TestCase):
         server.add_script("shadow_rig")
         server.add_script("probe", probe)
         try:
-            with sync_playwright() as p:
-                browser = p.chromium.launch(
-                    channel="msedge",
-                    headless=True,
-                    args=["--enable-unsafe-swiftshader"],
-                )
+            with live_browser() as browser:
                 page = browser.new_page()
                 serve_cdn_from_cache(page)
                 page.goto(server.url, wait_until="domcontentloaded", timeout=120_000)
                 page.wait_for_function("() => window.__probe?.ready", timeout=120_000)
                 found = page.evaluate("() => window.__probe")
-                browser.close()
         finally:
             server.stop()
             temp.cleanup()

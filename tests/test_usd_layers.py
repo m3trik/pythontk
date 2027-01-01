@@ -88,6 +88,19 @@ class TestLodVariants(unittest.TestCase):
         stated = UsdLayers.author_lod_variants(self.path, self.PLAN)
         self.assertEqual(sorted(stated), ["/car", "/car/car_LOD0/wheel"])
 
+    def test_two_groups_of_one_name_are_both_stated(self):
+        """Bug: the first was found for each, and the second shipped as plain prims.
+        Fixed: 2026-12-29"""
+        from pxr import Sdf, Usd
+
+        stage = Usd.Stage.Open(self.path)
+        stage.DefinePrim("/room")
+        layer = stage.GetRootLayer()
+        Sdf.CopySpec(layer, "/car/car_LOD0/wheel", layer, "/room/wheel")
+        layer.Save()
+        stated = UsdLayers.author_lod_variants(self.path, [self.PLAN[1]] * 2)
+        self.assertEqual(sorted(stated), ["/car/car_LOD0/wheel", "/room/wheel"])
+
     def test_the_selected_variant_composes_one_level(self):
         from pxr import Usd
 
@@ -225,12 +238,13 @@ class TestLodVariants(unittest.TestCase):
         stage = Usd.Stage.CreateNew(root_path)
         UsdGeom.Xform.Define(stage, "/car").GetPrim().GetPayloads().AddPayload("./nested.usda", Sdf.Path("/car"))
         stage.GetRootLayer().Save()
-        expanded = os.path.abspath(UsdLayers.expand_lod_variants(root_path, os.path.relpath(os.path.join(self.out, "flat", "asset.usda"))))
         elsewhere = os.path.join(self.out, "elsewhere")
         os.makedirs(elsewhere)
         here = os.getcwd()
-        os.chdir(elsewhere)
         try:
+            os.chdir(self.out)  # a folder on another drive has no relative path to it
+            expanded = os.path.abspath(UsdLayers.expand_lod_variants(root_path, os.path.join("flat", "asset.usda")))
+            os.chdir(elsewhere)
             composed = Usd.Stage.Open(expanded)
             self.assertTrue(composed.GetPrimAtPath("/car/car_LOD0/wheel/wheel_LOD1").IsValid())
         finally:
@@ -458,6 +472,15 @@ class TestNumberUvSets(unittest.TestCase):
         self.assertEqual(UsdLayers.number_uv_sets(self.path), 0)
         with open(self.path, "rb") as f:
             self.assertEqual(f.read(), before)
+
+
+class TestUvSetOrder(unittest.TestCase):
+    def test_the_first_set_then_a_number_by_its_value(self):
+        self.assertEqual(UsdLayers.uv_set_order(["st10", "a", "st2", "map1"]), ["map1", "a", "st2", "st10"])
+
+    def test_a_digit_that_is_no_number_is_text(self):
+        """A superscript is a digit to ``str.isdigit`` and no number to ``int``: it raised."""
+        self.assertEqual(UsdLayers.uv_set_order(["\u00b2", "st"]), ["st", "\u00b2"])
 
 
 @unittest.skipUnless(_HAVE, "pxr is not importable (pythontk[usd])")
