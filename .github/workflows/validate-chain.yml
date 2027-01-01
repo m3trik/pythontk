@@ -441,7 +441,9 @@ jobs:
           python -m pip install --upgrade pip
           # As extapps' tests.yml installs them (PySide6 <6.11: see the uitk job).
           pip install pytest pytest-timeout qtpy 'PySide6<6.11'
-          pip install opencv-python-headless numpy Pillow pymeshlab
+          # Below 5: the wheels from 5 on carry no EXR codec, which the lighting
+          # tests read and write.
+          pip install 'opencv-python-headless<5' numpy Pillow pymeshlab
           pip install -e ./pythontk
           pip install -e ./uitk --no-deps
           pip install -e ./extapps --no-deps
